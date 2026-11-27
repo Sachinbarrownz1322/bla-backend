@@ -32,20 +32,28 @@ const AssessmentSchema = new mongoose.Schema(
       type: Number,
       required: true,
       default: 60,
+      min: [1, "Duration must be at least 1 minute"],
     },
     totalMarks: {
       type: Number,
       required: true,
       default: 100,
+      min: [1, "Total marks must be at least 1"],
     },
     passingPercentage: {
       type: Number,
       required: true,
       default: 60,
+      min: [0, "Passing percentage cannot be less than 0"],
+      max: [100, "Passing percentage cannot exceed 100"],
     },
     negativeMarking: {
       isAllowed: { type: Boolean, default: false },
-      penalty: { type: Number, default: 0 }, // e.g. 0.25
+      penalty: {
+        type: Number,
+        default: 0,
+        min: [0, "Negative marking penalty cannot be negative"],
+      }, // e.g. 0.25
     },
     instructions: [
       {

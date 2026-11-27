@@ -1,0 +1,290 @@
+import crypto from 'crypto';
+import { User } from '../models/User.js';
+import { PasswordResetToken } from '../models/PasswordResetToken.js';
+import { comparePassword, hashPassword } from '../utils/password.js';
+import { clearAuthCookie, getTokenFromRequest, setAuthCookie, signAuthToken, verifyAuthToken } from '../utils/jwt.js';
+import { logAudit } from '../utils/auditLogger.js';
+
+const MAX_FAILED_ATTEMPTS = 5;
+const LOCK_DURATION_MS = 15 * 60 * 1000;
+
+export async function login(req, res, next) {
+  try {
+    const { email, password } = req.body;
+
+    const user = await User.findOne({ email })
+      .select('+passwordHash')
+      .populate('role', 'name displayName permissions isActive');
+
+    if (!user) {
+      await logAudit({
+        req,
+        actorEmail: email,
+        role: 'ANONYMOUS',
+        action: 'USER_LOGIN_FAILED',
+        targetCollection: 'users',
+        details: { reason: 'USER_NOT_FOUND' },
+      });
+      return res.status(401).json({
+        success: false,
+        message: 'Invalid email or password',
+      });
+    }
+
+    if (!user.isActive) {
+      return res.status(403).json({
+        success: false,
+        message: 'Account is disabled. Please contact administration.',
+      });
+    }
+
+    if (user.lockUntil && user.lockUntil.getTime() > Date.now()) {
+      const waitMinutes = Math.ceil((user.lockUntil.getTime() - Date.now()) / 60000);
+      return res.status(423).json({
+        success: false,
+        message: `Account temporarily locked due to multiple failed attempts. Try again in ${waitMinutes} minute(s).`,
+      });
+    }
+
+    const isMatch = await comparePassword(password, user.passwordHash);
+    if (!isMatch) {
+      const attempts = (user.failedLoginAttempts || 0) + 1;
+      user.failedLoginAttempts = attempts;
+      if (attempts >= MAX_FAILED_ATTEMPTS) {
+        user.lockUntil = new Date(Date.now() + LOCK_DURATION_MS);
+      }
+      await user.save();
+
+      await logAudit({
+        req,
+        actor: user._id,
+        actorEmail: user.email,
+        role: user.role?.name || user.roleName,
+        action: 'USER_LOGIN_FAILED',
+        targetCollection: 'users',
+        targetId: user._id,
+        details: { attempts },
+      });
+
+      return res.status(401).json({
+        success: false,
+        message: 'Invalid email or password',
+      });
+    }
+
+    user.failedLoginAttempts = 0;
+    user.lockUntil = null;
+    user.lastLoginAt = new Date();
+    await user.save();
+
+    const roleName = user.role?.name || user.roleName;
+    const token = signAuthToken({
+      userId: String(user._id),
+      role: roleName,
+    });
+
+    setAuthCookie(res, token);
+
+    await logAudit({
+      req,
+      actor: user._id,
+      actorEmail: user.email,
+      role: roleName,
+      action: 'USER_LOGIN',
+      targetCollection: 'users',
+      targetId: user._id,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Login successful',
+      user: {
+        id: user._id,
+        name: user.name,
+        email: user.email,
+        phone: user.phone,
+        roleName,
+        permissions: user.role?.permissions || [],
+        otrProfile: user.otrProfile || null,
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function logout(req, res, next) {
+  try {
+    const token = getTokenFromRequest(req);
+    if (token) {
+      try {
+        const decoded = verifyAuthToken(token);
+        await logAudit({
+          req,
+          actor: decoded.userId,
+          role: decoded.role || 'SYSTEM',
+          action: 'USER_LOGOUT',
+          targetCollection: 'users',
+          targetId: decoded.userId,
+        });
+      } catch {
+        // Ignore invalid token on logout
+      }
+    }
+
+    clearAuthCookie(res);
+    return res.status(200).json({
+      success: true,
+      message: 'Logged out successfully',
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function getMe(req, res) {
+  return res.status(200).json({
+    success: true,
+    user: req.user,
+  });
+}
+
+export async function changePassword(req, res, next) {
+  try {
+    const { currentPassword, newPassword } = req.body;
+    const user = await User.findById(req.user.id).select('+passwordHash');
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'User not found',
+      });
+    }
+
+    const isMatch = await comparePassword(currentPassword, user.passwordHash);
+    if (!isMatch) {
+      return res.status(400).json({
+        success: false,
+        message: 'Current password is incorrect',
+      });
+    }
+
+    user.passwordHash = await hashPassword(newPassword);
+    user.passwordChangedAt = new Date();
+    await user.save();
+
+    const token = signAuthToken({
+      userId: String(user._id),
+      role: req.user.roleName,
+    });
+    setAuthCookie(res, token);
+
+    await logAudit({
+      req,
+      actor: user._id,
+      actorEmail: user.email,
+      role: req.user.roleName,
+      action: 'PASSWORD_CHANGED',
+      targetCollection: 'users',
+      targetId: user._id,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Password updated successfully',
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function forgotPassword(req, res, next) {
+  try {
+    const { email } = req.body;
+    const user = await User.findOne({ email });
+
+    if (user && user.isActive) {
+      const rawToken = crypto.randomBytes(32).toString('hex');
+      const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+
+      await PasswordResetToken.create({
+        user: user._id,
+        tokenHash,
+        expiresAt: new Date(Date.now() + 15 * 60 * 1000),
+      });
+
+      await logAudit({
+        req,
+        actor: user._id,
+        actorEmail: user.email,
+        role: user.roleName,
+        action: 'PASSWORD_RESET_REQUESTED',
+        targetCollection: 'password_reset_tokens',
+        targetId: user._id,
+      });
+      // Email delivery integration will dispatch rawToken in Notification phase
+    }
+
+    // Generic response to prevent email enumeration
+    return res.status(200).json({
+      success: true,
+      message: 'If an active account exists with that email, password reset instructions have been initiated.',
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function resetPassword(req, res, next) {
+  try {
+    const { token, newPassword } = req.body;
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+
+    const resetDoc = await PasswordResetToken.findOne({
+      tokenHash,
+      usedAt: null,
+      expiresAt: { $gt: new Date() },
+    });
+
+    if (!resetDoc) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid or expired password reset token',
+      });
+    }
+
+    const user = await User.findById(resetDoc.user);
+    if (!user || !user.isActive) {
+      return res.status(400).json({
+        success: false,
+        message: 'Account not eligible for password reset',
+      });
+    }
+
+    user.passwordHash = await hashPassword(newPassword);
+    user.passwordChangedAt = new Date();
+    user.failedLoginAttempts = 0;
+    user.lockUntil = null;
+    await user.save();
+
+    resetDoc.usedAt = new Date();
+    await resetDoc.save();
+
+    await logAudit({
+      req,
+      actor: user._id,
+      actorEmail: user.email,
+      role: user.roleName,
+      action: 'PASSWORD_RESET_COMPLETED',
+      targetCollection: 'users',
+      targetId: user._id,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Password has been reset successfully. You may now log in.',
+    });
+  } catch (err) {
+    return next(err);
+  }
+}

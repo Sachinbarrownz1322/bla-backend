@@ -13,13 +13,14 @@ const UserSchema = new mongoose.Schema(
       unique: true,
       lowercase: true,
       trim: true,
-      match: [/^\S+@\S+\.\S+$/, "Please provide a valid email address"],
+      match: [/^[^\s@]+@[^\s@]+\.[^\s@]+$/, "Please provide a valid email address"],
     },
     phone: {
       type: String,
       required: [true, "Phone number is required"],
       unique: true,
       trim: true,
+      match: [/^(?:\+91|91|0)?[6-9]\d{9}$/, "Please provide a valid 10-digit Indian phone number"],
     },
     passwordHash: {
       type: String,
@@ -54,7 +55,30 @@ const UserSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    accessEmail: {
+      type: String,
+      lowercase: true,
+      trim: true,
+      default: "",
+    },
+    accessEmailVerified: {
+      type: Boolean,
+      default: false,
+    },
     lastLoginAt: {
+      type: Date,
+      default: null,
+    },
+    passwordChangedAt: {
+      type: Date,
+      default: null,
+    },
+    failedLoginAttempts: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    lockUntil: {
       type: Date,
       default: null,
     },
@@ -66,6 +90,19 @@ const UserSchema = new mongoose.Schema(
 );
 
 UserSchema.index({ roleName: 1, isActive: 1 });
+UserSchema.index({ otrProfile: 1 }, { sparse: true });
+
+UserSchema.pre("save", async function () {
+  if (this.isModified("role") && this.role) {
+    const RoleModel = mongoose.models.Role;
+    if (RoleModel) {
+      const roleDoc = await RoleModel.findById(this.role).select("name").lean();
+      if (roleDoc?.name) {
+        this.roleName = roleDoc.name;
+      }
+    }
+  }
+});
 
 export const User = mongoose.models.User || mongoose.model("User", UserSchema);
 export default User;

@@ -1,0 +1,95 @@
+import { z } from 'zod';
+
+const objectIdSchema = z.string().trim().regex(/^[0-9a-fA-F]{24}$/, 'Invalid ObjectId');
+
+export const createAssessmentSchema = z.object({
+  title: z.string().trim().min(3, 'Title must be at least 3 characters').max(150),
+  code: z
+    .string()
+    .trim()
+    .min(3, 'Code must be at least 3 characters')
+    .max(40)
+    .toUpperCase(),
+  courseId: objectIdSchema,
+  batchId: objectIdSchema.nullable().optional(),
+  description: z.string().trim().max(1000).optional().default(''),
+  durationMinutes: z.coerce.number().int().min(1).max(360).default(60),
+  totalMarks: z.coerce.number().min(1).max(1000).default(100),
+  passingPercentage: z.coerce.number().min(0).max(100).default(60),
+  negativeMarking: z
+    .object({
+      isAllowed: z.boolean().default(false),
+      penalty: z.coerce.number().min(0).max(50).default(0),
+    })
+    .optional()
+    .default({ isAllowed: false, penalty: 0 }),
+  instructions: z.array(z.string().trim().min(1)).optional().default([]),
+  startTime: z.string().datetime().nullable().optional(),
+  endTime: z.string().datetime().nullable().optional(),
+  status: z.enum(['DRAFT', 'SCHEDULED', 'LIVE', 'COMPLETED', 'ARCHIVED']).optional().default('DRAFT'),
+});
+
+export const updateAssessmentSchema = z.object({
+  title: z.string().trim().min(3).max(150).optional(),
+  description: z.string().trim().max(1000).optional(),
+  batchId: objectIdSchema.nullable().optional(),
+  durationMinutes: z.coerce.number().int().min(1).max(360).optional(),
+  totalMarks: z.coerce.number().min(1).max(1000).optional(),
+  passingPercentage: z.coerce.number().min(0).max(100).optional(),
+  negativeMarking: z
+    .object({
+      isAllowed: z.boolean(),
+      penalty: z.coerce.number().min(0).max(50),
+    })
+    .optional(),
+  instructions: z.array(z.string().trim().min(1)).optional(),
+  startTime: z.string().datetime().nullable().optional(),
+  endTime: z.string().datetime().nullable().optional(),
+  status: z.enum(['DRAFT', 'SCHEDULED', 'LIVE', 'COMPLETED', 'ARCHIVED']).optional(),
+});
+
+const questionItemSchema = z.object({
+  questionText: z.string().trim().min(3, 'Question text is required').max(2000),
+  codeSnippet: z.string().max(4000).optional().default(''),
+  options: z
+    .array(
+      z.object({
+        optionKey: z.enum(['A', 'B', 'C', 'D']),
+        optionText: z.string().trim().min(1, 'Option text is required').max(500),
+      })
+    )
+    .min(2, 'At least 2 options are required')
+    .max(4, 'Maximum 4 options allowed'),
+  correctOption: z.enum(['A', 'B', 'C', 'D']),
+  marks: z.coerce.number().min(0.5).max(100).default(2),
+  explanation: z.string().trim().max(1000).optional().default(''),
+  difficulty: z.enum(['EASY', 'MEDIUM', 'HARD']).optional().default('MEDIUM'),
+  order: z.coerce.number().int().min(0).optional().default(0),
+});
+
+export const addQuestionsSchema = z.object({
+  questions: z.array(questionItemSchema).min(1, 'At least one question is required').max(100),
+});
+
+export const saveAnswerSchema = z.object({
+  questionId: objectIdSchema,
+  selectedOption: z.enum(['A', 'B', 'C', 'D']).nullable(),
+  timeSpentSeconds: z.coerce.number().int().min(0).max(86400).optional().default(0),
+});
+
+export const proctorFlagSchema = z.object({
+  type: z.enum(['TAB_SWITCH', 'FULLSCREEN_EXIT']),
+});
+
+export const submitAssessmentSchema = z.object({
+  answers: z
+    .array(
+      z.object({
+        questionId: objectIdSchema,
+        selectedOption: z.enum(['A', 'B', 'C', 'D']).nullable(),
+        timeSpentSeconds: z.coerce.number().int().min(0).max(86400).optional().default(0),
+      })
+    )
+    .optional(),
+  autoSubmitted: z.boolean().optional().default(false),
+});

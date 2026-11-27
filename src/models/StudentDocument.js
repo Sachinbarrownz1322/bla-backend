@@ -16,7 +16,7 @@ const StudentDocumentSchema = new mongoose.Schema(
     docType: {
       type: String,
       required: true,
-      enum: ["AADHAAR", "MARKSHEET", "COLLEGE_ID", "PHOTO", "SIGNATURE", "CERTIFICATE", "OTHER"],
+      enum: ["MARKSHEET", "COLLEGE_ID", "PHOTO", "SIGNATURE", "CERTIFICATE", "OTHER"],
     },
     fileName: {
       type: String,
@@ -26,9 +26,15 @@ const StudentDocumentSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    storageKey: {
+      type: String,
+      default: "",
+      trim: true,
+    },
     fileSize: {
       type: Number, // in bytes
       default: 0,
+      min: [0, "File size cannot be negative"],
     },
     mimeType: {
       type: String,
@@ -37,6 +43,15 @@ const StudentDocumentSchema = new mongoose.Schema(
     isVerified: {
       type: Boolean,
       default: false,
+    },
+    verifiedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    verifiedAt: {
+      type: Date,
+      default: null,
     },
   },
   {

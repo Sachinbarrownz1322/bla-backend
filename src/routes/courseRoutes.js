@@ -1,0 +1,22 @@
+import { Router } from 'express';
+import {
+  listCourses,
+  createCourse,
+  updateCourse,
+  deleteCourse,
+} from '../controllers/courseController.js';
+import { authenticate } from '../middleware/auth.js';
+import { authorizeRoles } from '../middleware/rbac.js';
+import { validateBody } from '../middleware/validate.js';
+import { createCourseSchema, updateCourseSchema } from '../validators/academicValidators.js';
+
+const router = Router();
+
+router.use(authenticate);
+
+router.get('/', listCourses);
+router.post('/', authorizeRoles('SUPER_ADMIN', 'ADMIN'), validateBody(createCourseSchema), createCourse);
+router.patch('/:id', authorizeRoles('SUPER_ADMIN', 'ADMIN'), validateBody(updateCourseSchema), updateCourse);
+router.delete('/:id', authorizeRoles('SUPER_ADMIN', 'ADMIN'), deleteCourse);
+
+export default router;

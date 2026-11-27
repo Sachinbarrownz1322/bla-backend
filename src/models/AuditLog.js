@@ -49,6 +49,7 @@ const AuditLogSchema = new mongoose.Schema(
 
 AuditLogSchema.index({ action: 1 });
 AuditLogSchema.index({ actor: 1 });
+AuditLogSchema.index({ targetCollection: 1, targetId: 1 });
 AuditLogSchema.index({ createdAt: -1 });
 
 export const AuditLog = mongoose.models.AuditLog || mongoose.model("AuditLog", AuditLogSchema);

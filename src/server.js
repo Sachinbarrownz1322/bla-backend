@@ -1,16 +1,70 @@
 import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import connectDB from './config/db.js';
-import models from './models/index.js';
+import * as models from './models/index.js';
+import authRoutes from './routes/authRoutes.js';
+import otrRoutes from './routes/otrRoutes.js';
+import publicRoutes from './routes/publicRoutes.js';
+import courseRoutes from './routes/courseRoutes.js';
+import batchRoutes from './routes/batchRoutes.js';
+import adminRoutes from './routes/adminRoutes.js';
+import trainerRoutes from './routes/trainerRoutes.js';
+import studentRoutes from './routes/studentRoutes.js';
+import attendanceRoutes from './routes/attendanceRoutes.js';
+import assessmentRoutes from './routes/assessmentRoutes.js';
+import certificateRoutes from './routes/certificateRoutes.js';
+import notificationRoutes from './routes/notificationRoutes.js';
+import cmsRoutes from './routes/cmsRoutes.js';
 
-dotenv.config();
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-app.use(cors({ origin: true, credentials: true }));
-app.use(express.json());
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || 'http://localhost:3000,http://localhost:3001')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      // Allow non-browser tools (curl, Postman, server-to-server) without an Origin header
+      if (!origin) {
+        return callback(null, true);
+      }
+      if (allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      const err = new Error('Not allowed by CORS');
+      err.statusCode = 403;
+      return callback(err);
+    },
+    credentials: true,
+  })
+);
+app.use(express.json({ limit: '10mb' }));
+app.use('/uploads', express.static(path.resolve(__dirname, '../uploads')));
+
+// API Routes
+app.use('/api/auth', authRoutes);
+app.use('/api/otr', otrRoutes);
+app.use('/api/public', publicRoutes);
+app.use('/api/courses', courseRoutes);
+app.use('/api/batches', batchRoutes);
+app.use('/api/admin', adminRoutes);
+app.use('/api/trainer', trainerRoutes);
+app.use('/api/student', studentRoutes);
+app.use('/api/attendance', attendanceRoutes);
+app.use('/api/assessments', assessmentRoutes);
+app.use('/api/certificates', certificateRoutes);
+app.use('/api/notifications', notificationRoutes);
+app.use('/api/cms', cmsRoutes);
 
 // Health Check API
 app.get('/api/health', async (req, res) => {
@@ -24,7 +78,7 @@ app.get('/api/health', async (req, res) => {
       service: 'BLA Backend API',
       database: {
         status: 'connected',
-        name: conn.connection?.name || 'bla_db',
+        name: conn.name || 'bla_db',
         latencyMs: latency,
       },
       registeredModelsCount: Object.keys(models).length,
@@ -43,6 +97,23 @@ app.get('/', (req, res) => {
     message: 'Barrownz Learning Academy (BLA) Central API Engine is running.',
     status: 'online',
     version: '1.0.0'
+  });
+});
+
+// 404 handler for unmatched API routes
+app.use('/api', (req, res) => {
+  res.status(404).json({
+    success: false,
+    message: 'API endpoint not found',
+  });
+});
+
+// Centralized error handler (including CORS rejections)
+app.use((err, req, res, next) => {
+  const statusCode = err.statusCode || 500;
+  res.status(statusCode).json({
+    success: false,
+    message: err.message || 'Internal Server Error',
   });
 });
 

@@ -34,6 +34,16 @@ const CertificateSchema = new mongoose.Schema(
       ref: "Batch",
       default: null,
     },
+    assessment: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Assessment",
+      default: null,
+    },
+    submission: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "TestSubmission",
+      default: null,
+    },
     certificateType: {
       type: String,
       enum: ["TRAINING_COMPLETION", "INTERNSHIP", "WORKSHOP", "INDUSTRIAL_VISIT", "MERIT"],
@@ -78,6 +88,7 @@ const CertificateSchema = new mongoose.Schema(
 CertificateSchema.index({ user: 1 });
 CertificateSchema.index({ otrProfile: 1 });
 CertificateSchema.index({ certificateType: 1 });
+CertificateSchema.index({ assessment: 1 }, { sparse: true });
 
 export const Certificate = mongoose.models.Certificate || mongoose.model("Certificate", CertificateSchema);
 export default Certificate;

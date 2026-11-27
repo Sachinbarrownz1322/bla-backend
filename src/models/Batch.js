@@ -24,6 +24,25 @@ const BatchSchema = new mongoose.Schema(
       ref: "User",
       required: true,
     },
+    coTrainers: {
+      type: [
+        {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "User",
+        },
+      ],
+      default: [],
+      validate: {
+        validator: function (v) {
+          if (!Array.isArray(v)) return true;
+          const ids = v.map((id) => String(id));
+          if (new Set(ids).size !== ids.length) return false;
+          if (this.trainer && ids.includes(String(this.trainer))) return false;
+          return true;
+        },
+        message: "Co-trainers must be unique and cannot duplicate the primary trainer",
+      },
+    },
     mode: {
       type: String,
       enum: ["Classroom", "Hybrid", "Online Live"],
@@ -45,6 +64,7 @@ const BatchSchema = new mongoose.Schema(
     maxCapacity: {
       type: Number,
       default: 30,
+      min: [1, "Maximum capacity must be at least 1"],
     },
     students: [
       {
@@ -69,6 +89,9 @@ const BatchSchema = new mongoose.Schema(
 
 BatchSchema.index({ course: 1, status: 1 });
 BatchSchema.index({ trainer: 1, status: 1 });
+BatchSchema.index({ coTrainers: 1 });
+BatchSchema.index({ "students.student": 1 });
+BatchSchema.index({ "students.otrProfile": 1 });
 
 export const Batch = mongoose.models.Batch || mongoose.model("Batch", BatchSchema);
 export default Batch;

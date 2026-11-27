@@ -37,9 +37,11 @@ const QuestionSchema = new mongoose.Schema(
       type: [QuestionOptionSchema],
       validate: {
         validator: function (v) {
-          return v && v.length >= 2;
+          if (!Array.isArray(v) || v.length < 2) return false;
+          const keys = v.map((opt) => opt.optionKey);
+          return new Set(keys).size === keys.length;
         },
-        message: "Question must have at least 2 options",
+        message: "Question must have at least 2 options with unique option keys",
       },
       required: true,
     },
@@ -53,6 +55,7 @@ const QuestionSchema = new mongoose.Schema(
       type: Number,
       required: true,
       default: 2,
+      min: [0, "Marks cannot be negative"],
     },
     explanation: {
       type: String,

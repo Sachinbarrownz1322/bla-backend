@@ -8,7 +8,6 @@ const OTRProfileSchema = new mongoose.Schema(
       unique: true,
       uppercase: true,
       trim: true,
-      index: true,
     },
     user: {
       type: mongoose.Schema.Types.ObjectId,
@@ -50,20 +49,39 @@ const OTRProfileSchema = new mongoose.Schema(
       required: true,
       lowercase: true,
       trim: true,
+      match: [/^[^\s@]+@[^\s@]+\.[^\s@]+$/, "Please provide a valid email address"],
     },
     phone: {
       type: String,
       required: true,
       trim: true,
+      match: [/^(?:\+91|91|0)?[6-9]\d{9}$/, "Please provide a valid 10-digit Indian phone number"],
     },
     alternatePhone: {
       type: String,
       default: "",
       trim: true,
+      validate: {
+        validator: function (v) {
+          return !v || /^(?:\+91|91|0)?[6-9]\d{9}$/.test(v);
+        },
+        message: "Please provide a valid 10-digit Indian alternate phone number",
+      },
     },
-    aadhaarNumber: {
-      type: String,
-      trim: true,
+    emailVerified: {
+      type: Boolean,
+      default: false,
+    },
+    emailVerifiedAt: {
+      type: Date,
+      default: null,
+    },
+    mobileVerified: {
+      type: Boolean,
+      default: false,
+    },
+    mobileVerifiedAt: {
+      type: Date,
       default: null,
     },
 
@@ -73,7 +91,12 @@ const OTRProfileSchema = new mongoose.Schema(
       city: { type: String, required: true },
       district: { type: String, required: true },
       state: { type: String, required: true },
-      pincode: { type: String, required: true },
+      pincode: {
+        type: String,
+        required: true,
+        trim: true,
+        match: [/^[1-9][0-9]{5}$/, "Please provide a valid 6-digit Indian PIN code"],
+      },
     },
 
     // Academic Profile

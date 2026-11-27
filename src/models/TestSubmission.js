@@ -15,10 +15,12 @@ const TestAnswerSchema = new mongoose.Schema(
     isCorrect: {
       type: Boolean,
       default: false,
+      select: false, // Never expose grading result in standard/in-progress queries
     },
     marksAwarded: {
       type: Number,
       default: 0,
+      select: false, // Never expose per-question marks in standard/in-progress queries
     },
     timeSpentSeconds: {
       type: Number,

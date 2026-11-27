@@ -1,0 +1,793 @@
+import { Assessment } from '../models/Assessment.js';
+import { Question } from '../models/Question.js';
+import { TestSubmission } from '../models/TestSubmission.js';
+import { Batch } from '../models/Batch.js';
+import { Course } from '../models/Course.js';
+import { OTRProfile } from '../models/OTRProfile.js';
+import { logAudit } from '../utils/auditLogger.js';
+
+function isTrainerAssignedToBatch(batch, userId) {
+  if (!batch) return false;
+  if (String(batch.trainer) === String(userId)) return true;
+  return (batch.coTrainers || []).some((id) => String(id) === String(userId));
+}
+
+async function canTrainerManageAssessment(userId, assessment) {
+  if (String(assessment.createdBy) === String(userId)) return true;
+  if (assessment.batch) {
+    const batch = await Batch.findById(assessment.batch).lean();
+    if (isTrainerAssignedToBatch(batch, userId)) return true;
+  }
+  const courseBatch = await Batch.findOne({
+    course: assessment.course,
+    $or: [{ trainer: userId }, { coTrainers: userId }],
+  }).lean();
+  return Boolean(courseBatch);
+}
+
+async function finalizeAndGradeSubmission(submission, assessment, autoSubmitted = false) {
+  const questions = await Question.find({ assessment: assessment._id })
+    .select('+correctOption')
+    .lean();
+  const questionMap = new Map(questions.map((q) => [String(q._id), q]));
+
+  const answerMap = new Map();
+  for (const ans of submission.answers || []) {
+    answerMap.set(String(ans.question), ans);
+  }
+
+  let attemptedCount = 0;
+  let correctCount = 0;
+  let wrongCount = 0;
+  let scoreObtained = 0;
+  let maxPossibleMarks = 0;
+
+  const gradedAnswers = [];
+
+  for (const q of questions) {
+    maxPossibleMarks += Number(q.marks || 0);
+    const existing = answerMap.get(String(q._id));
+    const selectedOption = existing?.selectedOption || null;
+    const timeSpentSeconds = existing?.timeSpentSeconds || 0;
+
+    let isCorrect = false;
+    let marksAwarded = 0;
+
+    if (selectedOption) {
+      attemptedCount += 1;
+      if (selectedOption === q.correctOption) {
+        isCorrect = true;
+        correctCount += 1;
+        marksAwarded = Number(q.marks || 0);
+        scoreObtained += marksAwarded;
+      } else {
+        wrongCount += 1;
+        if (assessment.negativeMarking?.isAllowed && assessment.negativeMarking?.penalty > 0) {
+          marksAwarded = -Number(assessment.negativeMarking.penalty);
+          scoreObtained += marksAwarded;
+        }
+      }
+    }
+
+    gradedAnswers.push({
+      question: q._id,
+      selectedOption,
+      isCorrect,
+      marksAwarded,
+      timeSpentSeconds,
+    });
+  }
+
+  scoreObtained = Math.max(0, Number(scoreObtained.toFixed(2)));
+  const denominator = assessment.totalMarks > 0 ? assessment.totalMarks : maxPossibleMarks || 1;
+  const percentage = Number(Math.min(100, (scoreObtained / denominator) * 100).toFixed(2));
+  const isPassed = percentage >= Number(assessment.passingPercentage || 0);
+
+  submission.answers = gradedAnswers;
+  submission.totalQuestions = questions.length;
+  submission.attemptedCount = attemptedCount;
+  submission.correctCount = correctCount;
+  submission.wrongCount = wrongCount;
+  submission.scoreObtained = scoreObtained;
+  submission.percentage = percentage;
+  submission.isPassed = isPassed;
+  submission.submittedAt = new Date();
+  submission.status = autoSubmitted ? 'AUTO_SUBMITTED' : 'SUBMITTED';
+
+  await submission.save();
+  return submission;
+}
+
+function getRemainingSeconds(submission, assessment) {
+  const durationMs = Number(assessment.durationMinutes || 60) * 60 * 1000;
+  const elapsedMs = Date.now() - new Date(submission.startedAt).getTime();
+  return Math.max(0, Math.floor((durationMs - elapsedMs) / 1000));
+}
+
+export async function listAssessments(req, res, next) {
+  try {
+    const { courseId, batchId, status } = req.query;
+    const filter = {};
+    if (courseId) filter.course = courseId;
+    if (batchId) filter.batch = batchId;
+    if (status) filter.status = String(status).toUpperCase();
+
+    if (req.user.roleName === 'TRAINER') {
+      const trainerBatches = await Batch.find({
+        $or: [{ trainer: req.user.id }, { coTrainers: req.user.id }],
+      })
+        .select('_id course')
+        .lean();
+      const batchIds = trainerBatches.map((b) => b._id);
+      const courseIds = trainerBatches.map((b) => b.course);
+      filter.$or = [
+        { createdBy: req.user.id },
+        { batch: { $in: batchIds } },
+        { course: { $in: courseIds }, batch: null },
+      ];
+    } else if (req.user.roleName === 'STUDENT') {
+      const studentBatches = await Batch.find({ 'students.student': req.user.id })
+        .select('_id course')
+        .lean();
+      const batchIds = studentBatches.map((b) => b._id);
+      const courseIds = studentBatches.map((b) => b.course);
+
+      filter.status = { $in: ['SCHEDULED', 'LIVE', 'COMPLETED'] };
+      filter.$or = [
+        { batch: { $in: batchIds } },
+        { batch: null, course: { $in: courseIds } },
+      ];
+    }
+
+    const assessments = await Assessment.find(filter)
+      .populate('course', 'title code')
+      .populate('batch', 'name code')
+      .populate('createdBy', 'name email')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const assessmentIds = assessments.map((a) => a._id);
+    const questionCounts = await Question.aggregate([
+      { $match: { assessment: { $in: assessmentIds } } },
+      { $group: { _id: '$assessment', count: { $sum: 1 } } },
+    ]);
+    const countMap = new Map(questionCounts.map((c) => [String(c._id), c.count]));
+
+    let submissionMap = new Map();
+    if (req.user.roleName === 'STUDENT') {
+      const subs = await TestSubmission.find({
+        student: req.user.id,
+        assessment: { $in: assessmentIds },
+      })
+        .select('assessment status scoreObtained percentage isPassed submittedAt startedAt')
+        .lean();
+      submissionMap = new Map(subs.map((s) => [String(s.assessment), s]));
+    }
+
+    const enriched = assessments.map((a) => ({
+      ...a,
+      questionCount: countMap.get(String(a._id)) || 0,
+      mySubmission: req.user.roleName === 'STUDENT' ? submissionMap.get(String(a._id)) || null : undefined,
+    }));
+
+    return res.status(200).json({ success: true, assessments: enriched });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function createAssessment(req, res, next) {
+  try {
+    const {
+      title,
+      code,
+      courseId,
+      batchId,
+      description,
+      durationMinutes,
+      totalMarks,
+      passingPercentage,
+      negativeMarking,
+      instructions,
+      startTime,
+      endTime,
+      status,
+    } = req.body;
+
+    const course = await Course.findById(courseId).lean();
+    if (!course) {
+      return res.status(404).json({ success: false, message: 'Course not found' });
+    }
+
+    if (batchId) {
+      const batch = await Batch.findById(batchId).lean();
+      if (!batch) {
+        return res.status(404).json({ success: false, message: 'Batch not found' });
+      }
+      if (String(batch.course) !== String(courseId)) {
+        return res.status(400).json({ success: false, message: 'Batch does not belong to selected course' });
+      }
+      if (req.user.roleName === 'TRAINER' && !isTrainerAssignedToBatch(batch, req.user.id)) {
+        return res.status(403).json({ success: false, message: 'You are not assigned to this batch' });
+      }
+    } else if (req.user.roleName === 'TRAINER') {
+      const assigned = await Batch.findOne({
+        course: courseId,
+        $or: [{ trainer: req.user.id }, { coTrainers: req.user.id }],
+      }).lean();
+      if (!assigned) {
+        return res.status(403).json({ success: false, message: 'You are not assigned to any batch in this course' });
+      }
+    }
+
+    const existingCode = await Assessment.findOne({ code: code.toUpperCase() }).lean();
+    if (existingCode) {
+      return res.status(409).json({ success: false, message: 'Assessment code already exists' });
+    }
+
+    const assessment = await Assessment.create({
+      title,
+      code,
+      course: courseId,
+      batch: batchId || null,
+      description,
+      durationMinutes,
+      totalMarks,
+      passingPercentage,
+      negativeMarking,
+      instructions,
+      startTime: startTime ? new Date(startTime) : null,
+      endTime: endTime ? new Date(endTime) : null,
+      status,
+      createdBy: req.user.id,
+    });
+
+    await logAudit({
+      req,
+      actor: req.user.id,
+      actorEmail: req.user.email,
+      role: req.user.roleName,
+      action: 'ASSESSMENT_CREATED',
+      targetCollection: 'assessments',
+      targetId: assessment._id,
+      details: { code: assessment.code, course: course.code, status: assessment.status },
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: 'Assessment created successfully',
+      assessment,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function updateAssessment(req, res, next) {
+  try {
+    const assessment = await Assessment.findById(req.params.id);
+    if (!assessment) {
+      return res.status(404).json({ success: false, message: 'Assessment not found' });
+    }
+
+    if (req.user.roleName === 'TRAINER' && !(await canTrainerManageAssessment(req.user.id, assessment))) {
+      return res.status(403).json({ success: false, message: 'Access denied to this assessment' });
+    }
+
+    const updatableFields = [
+      'title',
+      'description',
+      'durationMinutes',
+      'totalMarks',
+      'passingPercentage',
+      'negativeMarking',
+      'instructions',
+      'status',
+    ];
+    for (const field of updatableFields) {
+      if (req.body[field] !== undefined) {
+        assessment[field] = req.body[field];
+      }
+    }
+    if (req.body.batchId !== undefined) assessment.batch = req.body.batchId;
+    if (req.body.startTime !== undefined) {
+      assessment.startTime = req.body.startTime ? new Date(req.body.startTime) : null;
+    }
+    if (req.body.endTime !== undefined) {
+      assessment.endTime = req.body.endTime ? new Date(req.body.endTime) : null;
+    }
+
+    await assessment.save();
+
+    await logAudit({
+      req,
+      actor: req.user.id,
+      actorEmail: req.user.email,
+      role: req.user.roleName,
+      action: 'ASSESSMENT_UPDATED',
+      targetCollection: 'assessments',
+      targetId: assessment._id,
+      details: { code: assessment.code, status: assessment.status },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Assessment updated',
+      assessment,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function getAssessmentDetails(req, res, next) {
+  try {
+    const assessment = await Assessment.findById(req.params.id)
+      .populate('course', 'title code')
+      .populate('batch', 'name code')
+      .populate('createdBy', 'name email')
+      .lean();
+
+    if (!assessment) {
+      return res.status(404).json({ success: false, message: 'Assessment not found' });
+    }
+
+    if (req.user.roleName === 'TRAINER' && !(await canTrainerManageAssessment(req.user.id, assessment))) {
+      return res.status(403).json({ success: false, message: 'Access denied' });
+    }
+
+    if (req.user.roleName === 'STUDENT') {
+      const questionCount = await Question.countDocuments({ assessment: assessment._id });
+      const submission = await TestSubmission.findOne({
+        assessment: assessment._id,
+        student: req.user.id,
+      })
+        .select('status startedAt submittedAt scoreObtained percentage isPassed totalQuestions attemptedCount correctCount wrongCount')
+        .lean();
+
+      return res.status(200).json({
+        success: true,
+        assessment: { ...assessment, questionCount },
+        submission,
+      });
+    }
+
+    const questions = await Question.find({ assessment: assessment._id })
+      .select('+correctOption +explanation')
+      .sort({ order: 1, createdAt: 1 })
+      .lean();
+
+    return res.status(200).json({
+      success: true,
+      assessment,
+      questions,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function addQuestions(req, res, next) {
+  try {
+    const assessment = await Assessment.findById(req.params.id);
+    if (!assessment) {
+      return res.status(404).json({ success: false, message: 'Assessment not found' });
+    }
+
+    if (req.user.roleName === 'TRAINER' && !(await canTrainerManageAssessment(req.user.id, assessment))) {
+      return res.status(403).json({ success: false, message: 'Access denied' });
+    }
+
+    const existingCount = await Question.countDocuments({ assessment: assessment._id });
+    const docs = req.body.questions.map((q, idx) => ({
+      assessment: assessment._id,
+      questionText: q.questionText,
+      codeSnippet: q.codeSnippet || '',
+      options: q.options,
+      correctOption: q.correctOption,
+      marks: q.marks,
+      explanation: q.explanation || '',
+      difficulty: q.difficulty || 'MEDIUM',
+      order: q.order || existingCount + idx + 1,
+    }));
+
+    const created = await Question.insertMany(docs);
+
+    await logAudit({
+      req,
+      actor: req.user.id,
+      actorEmail: req.user.email,
+      role: req.user.roleName,
+      action: 'QUESTIONS_ADDED',
+      targetCollection: 'questions',
+      targetId: assessment._id,
+      details: { code: assessment.code, addedCount: created.length },
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: `${created.length} question(s) added`,
+      questions: created,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function deleteQuestion(req, res, next) {
+  try {
+    const assessment = await Assessment.findById(req.params.id);
+    if (!assessment) {
+      return res.status(404).json({ success: false, message: 'Assessment not found' });
+    }
+
+    if (req.user.roleName === 'TRAINER' && !(await canTrainerManageAssessment(req.user.id, assessment))) {
+      return res.status(403).json({ success: false, message: 'Access denied' });
+    }
+
+    const submissionCount = await TestSubmission.countDocuments({ assessment: assessment._id });
+    if (submissionCount > 0) {
+      return res.status(409).json({
+        success: false,
+        message: 'Cannot delete questions after students have started the assessment',
+      });
+    }
+
+    const deleted = await Question.findOneAndDelete({
+      _id: req.params.questionId,
+      assessment: assessment._id,
+    });
+
+    if (!deleted) {
+      return res.status(404).json({ success: false, message: 'Question not found' });
+    }
+
+    return res.status(200).json({ success: true, message: 'Question deleted' });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function startAssessment(req, res, next) {
+  try {
+    const assessment = await Assessment.findById(req.params.id)
+      .populate('course', 'title code')
+      .populate('batch', 'name code');
+
+    if (!assessment) {
+      return res.status(404).json({ success: false, message: 'Assessment not found' });
+    }
+
+    // Verify student enrollment
+    const enrollmentQuery = assessment.batch
+      ? { _id: assessment.batch._id, 'students.student': req.user.id }
+      : { course: assessment.course._id, 'students.student': req.user.id };
+
+    const enrolledBatch = await Batch.findOne(enrollmentQuery).lean();
+    if (!enrolledBatch && req.user.roleName === 'STUDENT') {
+      return res.status(403).json({
+        success: false,
+        message: 'You are not enrolled in the batch/course for this assessment',
+      });
+    }
+
+    if (assessment.status !== 'LIVE') {
+      return res.status(400).json({
+        success: false,
+        message: `Assessment is currently ${assessment.status} and cannot be started`,
+      });
+    }
+
+    const now = new Date();
+    if (assessment.startTime && now < new Date(assessment.startTime)) {
+      return res.status(400).json({ success: false, message: 'Assessment window has not started yet' });
+    }
+    if (assessment.endTime && now > new Date(assessment.endTime)) {
+      return res.status(400).json({ success: false, message: 'Assessment window has closed' });
+    }
+
+    const otr = await OTRProfile.findOne({ user: req.user.id }).lean();
+    if (!otr) {
+      return res.status(400).json({ success: false, message: 'OTR profile is required to take assessments' });
+    }
+
+    const questions = await Question.find({ assessment: assessment._id })
+      .select('questionText codeSnippet options marks difficulty order')
+      .sort({ order: 1, createdAt: 1 })
+      .lean();
+
+    if (questions.length === 0) {
+      return res.status(400).json({ success: false, message: 'Assessment has no questions yet' });
+    }
+
+    let submission = await TestSubmission.findOne({
+      assessment: assessment._id,
+      student: req.user.id,
+    });
+
+    if (submission) {
+      if (submission.status !== 'IN_PROGRESS') {
+        return res.status(409).json({
+          success: false,
+          message: 'Assessment already submitted',
+          submission: {
+            status: submission.status,
+            scoreObtained: submission.scoreObtained,
+            percentage: submission.percentage,
+            isPassed: submission.isPassed,
+            submittedAt: submission.submittedAt,
+          },
+        });
+      }
+
+      const remaining = getRemainingSeconds(submission, assessment);
+      if (remaining <= 0) {
+        await finalizeAndGradeSubmission(submission, assessment, true);
+        return res.status(409).json({
+          success: false,
+          message: 'Time expired. Assessment has been auto-submitted.',
+          submission: {
+            status: submission.status,
+            scoreObtained: submission.scoreObtained,
+            percentage: submission.percentage,
+            isPassed: submission.isPassed,
+            submittedAt: submission.submittedAt,
+          },
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        resumed: true,
+        remainingSeconds: remaining,
+        assessment,
+        questions,
+        submission: {
+          _id: submission._id,
+          startedAt: submission.startedAt,
+          status: submission.status,
+          answers: submission.answers,
+          proctoringFlags: submission.proctoringFlags,
+        },
+      });
+    }
+
+    submission = await TestSubmission.create({
+      assessment: assessment._id,
+      student: req.user.id,
+      otrProfile: otr._id,
+      startedAt: new Date(),
+      totalQuestions: questions.length,
+      answers: [],
+      status: 'IN_PROGRESS',
+    });
+
+    await logAudit({
+      req,
+      actor: req.user.id,
+      actorEmail: req.user.email,
+      role: req.user.roleName,
+      action: 'ASSESSMENT_STARTED',
+      targetCollection: 'test_submissions',
+      targetId: submission._id,
+      details: { assessmentCode: assessment.code, otrNumber: otr.otrNumber },
+    });
+
+    return res.status(201).json({
+      success: true,
+      resumed: false,
+      remainingSeconds: getRemainingSeconds(submission, assessment),
+      assessment,
+      questions,
+      submission: {
+        _id: submission._id,
+        startedAt: submission.startedAt,
+        status: submission.status,
+        answers: [],
+        proctoringFlags: submission.proctoringFlags,
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function saveAnswer(req, res, next) {
+  try {
+    const { questionId, selectedOption, timeSpentSeconds } = req.body;
+    const assessment = await Assessment.findById(req.params.id).lean();
+    if (!assessment) {
+      return res.status(404).json({ success: false, message: 'Assessment not found' });
+    }
+
+    const submission = await TestSubmission.findOne({
+      assessment: assessment._id,
+      student: req.user.id,
+    });
+
+    if (!submission || submission.status !== 'IN_PROGRESS') {
+      return res.status(400).json({ success: false, message: 'No active in-progress submission found' });
+    }
+
+    if (getRemainingSeconds(submission, assessment) <= 0) {
+      await finalizeAndGradeSubmission(submission, assessment, true);
+      return res.status(409).json({
+        success: false,
+        message: 'Time expired. Assessment auto-submitted.',
+        autoSubmitted: true,
+      });
+    }
+
+    const idx = submission.answers.findIndex((a) => String(a.question) === String(questionId));
+    if (idx >= 0) {
+      submission.answers[idx].selectedOption = selectedOption;
+      submission.answers[idx].timeSpentSeconds = timeSpentSeconds;
+    } else {
+      submission.answers.push({
+        question: questionId,
+        selectedOption,
+        timeSpentSeconds,
+      });
+    }
+
+    await submission.save();
+    return res.status(200).json({
+      success: true,
+      remainingSeconds: getRemainingSeconds(submission, assessment),
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function logProctorEvent(req, res, next) {
+  try {
+    const { type } = req.body;
+    const submission = await TestSubmission.findOne({
+      assessment: req.params.id,
+      student: req.user.id,
+      status: 'IN_PROGRESS',
+    });
+
+    if (!submission) {
+      return res.status(404).json({ success: false, message: 'Active submission not found' });
+    }
+
+    if (type === 'TAB_SWITCH') {
+      submission.proctoringFlags.tabSwitchCount += 1;
+    } else if (type === 'FULLSCREEN_EXIT') {
+      submission.proctoringFlags.fullScreenExits += 1;
+    }
+
+    await submission.save();
+    return res.status(200).json({
+      success: true,
+      proctoringFlags: submission.proctoringFlags,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function submitAssessment(req, res, next) {
+  try {
+    const assessment = await Assessment.findById(req.params.id).lean();
+    if (!assessment) {
+      return res.status(404).json({ success: false, message: 'Assessment not found' });
+    }
+
+    const submission = await TestSubmission.findOne({
+      assessment: assessment._id,
+      student: req.user.id,
+    });
+
+    if (!submission) {
+      return res.status(404).json({ success: false, message: 'Submission not found' });
+    }
+
+    if (submission.status !== 'IN_PROGRESS') {
+      return res.status(200).json({
+        success: true,
+        message: 'Assessment already submitted',
+        result: {
+          status: submission.status,
+          totalQuestions: submission.totalQuestions,
+          attemptedCount: submission.attemptedCount,
+          correctCount: submission.correctCount,
+          wrongCount: submission.wrongCount,
+          scoreObtained: submission.scoreObtained,
+          percentage: submission.percentage,
+          isPassed: submission.isPassed,
+          submittedAt: submission.submittedAt,
+        },
+      });
+    }
+
+    // Merge final payload answers if provided
+    if (Array.isArray(req.body.answers)) {
+      const answerMap = new Map(submission.answers.map((a) => [String(a.question), a]));
+      for (const incoming of req.body.answers) {
+        answerMap.set(String(incoming.questionId), {
+          question: incoming.questionId,
+          selectedOption: incoming.selectedOption,
+          timeSpentSeconds: incoming.timeSpentSeconds || 0,
+        });
+      }
+      submission.answers = Array.from(answerMap.values());
+    }
+
+    const isTimeUp = getRemainingSeconds(submission, assessment) <= 0;
+    await finalizeAndGradeSubmission(
+      submission,
+      assessment,
+      Boolean(req.body.autoSubmitted || isTimeUp)
+    );
+
+    await logAudit({
+      req,
+      actor: req.user.id,
+      actorEmail: req.user.email,
+      role: req.user.roleName,
+      action: 'ASSESSMENT_SUBMITTED',
+      targetCollection: 'test_submissions',
+      targetId: submission._id,
+      details: {
+        assessmentCode: assessment.code,
+        scoreObtained: submission.scoreObtained,
+        percentage: submission.percentage,
+        isPassed: submission.isPassed,
+      },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Assessment submitted and graded successfully',
+      result: {
+        status: submission.status,
+        totalQuestions: submission.totalQuestions,
+        attemptedCount: submission.attemptedCount,
+        correctCount: submission.correctCount,
+        wrongCount: submission.wrongCount,
+        scoreObtained: submission.scoreObtained,
+        percentage: submission.percentage,
+        isPassed: submission.isPassed,
+        submittedAt: submission.submittedAt,
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function getAssessmentSubmissions(req, res, next) {
+  try {
+    const assessment = await Assessment.findById(req.params.id).lean();
+    if (!assessment) {
+      return res.status(404).json({ success: false, message: 'Assessment not found' });
+    }
+
+    if (req.user.roleName === 'TRAINER' && !(await canTrainerManageAssessment(req.user.id, assessment))) {
+      return res.status(403).json({ success: false, message: 'Access denied' });
+    }
+
+    const submissions = await TestSubmission.find({ assessment: assessment._id })
+      .populate('student', 'name email phone')
+      .populate('otrProfile', 'otrNumber fullName')
+      .sort({ submittedAt: -1, createdAt: -1 })
+      .lean();
+
+    return res.status(200).json({
+      success: true,
+      assessment: {
+        _id: assessment._id,
+        title: assessment.title,
+        code: assessment.code,
+        totalMarks: assessment.totalMarks,
+        passingPercentage: assessment.passingPercentage,
+      },
+      submissions,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}

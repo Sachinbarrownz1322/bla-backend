@@ -38,9 +38,14 @@ const CourseSchema = new mongoose.Schema(
       type: Number,
       required: true,
       default: 6,
+      min: [1, "Duration must be at least 1 week"],
     },
     fee: {
-      amount: { type: Number, required: true },
+      amount: {
+        type: Number,
+        required: true,
+        min: [0, "Course fee cannot be negative"],
+      },
       currency: { type: String, default: "INR" },
     },
     syllabusUrl: {
