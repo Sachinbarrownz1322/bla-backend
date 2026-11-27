@@ -119,7 +119,9 @@ export async function sendOTRConfirmationEmail({
   websiteUrl,
 }) {
   const resolvedWebsiteUrl =
-    websiteUrl || (process.env.ALLOWED_ORIGINS || 'http://localhost:3000').split(',')[0].trim();
+    websiteUrl ||
+    process.env.PUBLIC_WEBSITE_URL ||
+    (process.env.ALLOWED_ORIGINS || 'http://localhost:3000').split(',')[0].trim();
   const formattedDate =
     registrationDate instanceof Date
       ? registrationDate.toLocaleDateString('en-IN', {
@@ -238,7 +240,9 @@ export async function sendOTRConfirmationEmail({
 }
 
 export async function sendStaffAccountEmail({ to, name, roleName }) {
-  const websiteOrigin = (process.env.ALLOWED_ORIGINS || 'http://localhost:3000').split(',')[0].trim();
+  const websiteOrigin =
+    process.env.PUBLIC_WEBSITE_URL ||
+    (process.env.ALLOWED_ORIGINS || 'http://localhost:3000').split(',')[0].trim();
   const loginUrl = `${websiteOrigin}/login?mode=portal`;
   const roleLabel = roleName === 'ADMIN' ? 'Administrator' : 'Trainer / Faculty';
 

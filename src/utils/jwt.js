@@ -49,7 +49,7 @@ export function setAuthCookie(res, token) {
   res.cookie(AUTH_COOKIE_NAME, token, {
     httpOnly: true,
     secure: isSecure,
-    sameSite: 'lax',
+    sameSite: isSecure ? 'none' : 'lax',
     path: '/',
     maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
   });
@@ -60,7 +60,7 @@ export function clearAuthCookie(res) {
   res.clearCookie(AUTH_COOKIE_NAME, {
     httpOnly: true,
     secure: isSecure,
-    sameSite: 'lax',
+    sameSite: isSecure ? 'none' : 'lax',
     path: '/',
   });
 }
