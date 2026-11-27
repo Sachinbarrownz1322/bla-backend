@@ -87,7 +87,11 @@ export async function getAdminDashboardStats(req, res, next) {
       Batch.countDocuments({ status: { $in: ['UPCOMING', 'ONGOING'] } }),
       Assessment.countDocuments(),
       Certificate.countDocuments({ isRevoked: false }),
-      AuditLog.find(req.user.roleName === 'SUPER_ADMIN' ? {} : { role: { $ne: 'SUPER_ADMIN' } })
+      AuditLog.find(
+        req.user.roleName === 'SUPER_ADMIN'
+          ? {}
+          : { role: { $ne: 'SUPER_ADMIN' }, actorEmail: { $ne: 'superadmin@barrownz.in' } }
+      )
         .sort({ createdAt: -1 })
         .limit(8)
         .lean(),
@@ -550,7 +554,10 @@ export async function listRoles(req, res, next) {
 export async function listAuditLogs(req, res, next) {
   try {
     const limit = Math.min(Number(req.query.limit) || 50, 200);
-    const filter = req.user.roleName === 'SUPER_ADMIN' ? {} : { role: { $ne: 'SUPER_ADMIN' } };
+    const filter =
+      req.user.roleName === 'SUPER_ADMIN'
+        ? {}
+        : { role: { $ne: 'SUPER_ADMIN' }, actorEmail: { $ne: 'superadmin@barrownz.in' } };
     const logs = await AuditLog.find(filter).sort({ createdAt: -1 }).limit(limit).lean();
     return res.status(200).json({ success: true, count: logs.length, logs });
   } catch (err) {
