@@ -54,6 +54,7 @@ export const updateUserSchema = z.object({
     .trim()
     .regex(/^(?:\+91|91|0)?[6-9]\d{9}$/, 'Valid 10-digit Indian phone required')
     .optional(),
+  roleName: z.enum(['STUDENT', 'TRAINER', 'ADMIN']).optional(),
   isActive: z.boolean().optional(),
 });
 
@@ -120,11 +121,11 @@ export async function listUsers(req, res, next) {
   try {
     const filter = {};
     if (req.user.roleName !== 'SUPER_ADMIN') {
-      filter.roleName = { $in: ['TRAINER', 'STUDENT'] };
+      filter.roleName = { $in: ['ADMIN', 'TRAINER', 'STUDENT'] };
     }
     if (req.query.roleName) {
       const requested = String(req.query.roleName).toUpperCase();
-      if ((requested === 'SUPER_ADMIN' || requested === 'ADMIN') && req.user.roleName !== 'SUPER_ADMIN') {
+      if (requested === 'SUPER_ADMIN' && req.user.roleName !== 'SUPER_ADMIN') {
         return res.status(200).json({ success: true, count: 0, users: [] });
       }
       filter.roleName = requested;
@@ -135,7 +136,9 @@ export async function listUsers(req, res, next) {
         .populate('otrProfile', 'otrNumber status')
         .sort({ createdAt: -1 })
         .lean(),
-      req.user.roleName === 'SUPER_ADMIN' ? User.countDocuments({ roleName: 'ADMIN' }) : Promise.resolve(undefined),
+      ['SUPER_ADMIN', 'ADMIN'].includes(req.user.roleName)
+        ? User.countDocuments({ roleName: 'ADMIN' })
+        : Promise.resolve(undefined),
     ]);
 
     return res.status(200).json({
@@ -154,10 +157,10 @@ export async function sendStaffOtp(req, res, next) {
     const { email, roleName } = req.body;
 
     if (roleName === 'ADMIN') {
-      if (req.user.roleName !== 'SUPER_ADMIN') {
+      if (!['SUPER_ADMIN', 'ADMIN'].includes(req.user.roleName)) {
         return res.status(403).json({
           success: false,
-          message: 'Access denied: Only Super Admin can create Admin accounts.',
+          message: 'Access denied: Only Super Admin or Admin can create Admin accounts.',
         });
       }
       const adminCount = await User.countDocuments({ roleName: 'ADMIN' });
@@ -272,10 +275,10 @@ export async function createStaffUser(req, res, next) {
 
     // Only SUPER_ADMIN can create ADMIN accounts; both SUPER_ADMIN and ADMIN can create TRAINER
     if (roleName === 'ADMIN') {
-      if (req.user.roleName !== 'SUPER_ADMIN') {
+      if (!['SUPER_ADMIN', 'ADMIN'].includes(req.user.roleName)) {
         return res.status(403).json({
           success: false,
-          message: 'Access denied: Only Super Admin can create Admin accounts.',
+          message: 'Access denied: Only Super Admin or Admin can create Admin accounts.',
         });
       }
       const adminCount = await User.countDocuments({ roleName: 'ADMIN' });
@@ -374,22 +377,42 @@ export async function updateUser(req, res, next) {
       return res.status(404).json({ success: false, message: 'User not found' });
     }
 
-    if (target.roleName === 'SUPER_ADMIN' && req.user.roleName !== 'SUPER_ADMIN') {
-      return res.status(404).json({ success: false, message: 'User not found' });
-    }
-
-    if (req.user.roleName === 'ADMIN' && target.roleName === 'ADMIN' && String(target._id) !== String(req.user.id)) {
-      return res.status(403).json({
+    if (target.roleName === 'SUPER_ADMIN') {
+      return res.status(req.user.roleName === 'SUPER_ADMIN' ? 403 : 404).json({
         success: false,
-        message: 'Admins can only manage accounts below Admin (Trainers and Students).',
+        message: req.user.roleName === 'SUPER_ADMIN' ? 'Super Admin role/account cannot be modified here.' : 'User not found',
       });
     }
 
-    const { name, phone, isActive } = req.body;
+    const { name, phone, roleName, isActive } = req.body;
     if (name !== undefined) target.name = name;
     if (phone !== undefined) target.phone = phone;
     if (isActive !== undefined && String(target._id) !== String(req.user.id)) {
       target.isActive = isActive;
+    }
+
+    if (roleName && roleName !== target.roleName) {
+      if (roleName === 'ADMIN') {
+        if (!['SUPER_ADMIN', 'ADMIN'].includes(req.user.roleName)) {
+          return res.status(403).json({
+            success: false,
+            message: 'Access denied: Only Super Admin or Admin can assign the Admin role.',
+          });
+        }
+        const adminCount = await User.countDocuments({ roleName: 'ADMIN' });
+        if (adminCount >= MAX_ADMIN_ACCOUNTS) {
+          return res.status(409).json({
+            success: false,
+            message: `Maximum limit of ${MAX_ADMIN_ACCOUNTS} Admin accounts has been reached.`,
+          });
+        }
+      }
+      const roleDoc = await Role.findOne({ name: roleName, isActive: true });
+      if (!roleDoc) {
+        return res.status(400).json({ success: false, message: `Role ${roleName} not found` });
+      }
+      target.role = roleDoc._id;
+      target.roleName = roleDoc.name;
     }
 
     await target.save();
@@ -437,10 +460,10 @@ export async function toggleUserActive(req, res, next) {
       return res.status(404).json({ success: false, message: 'User not found' });
     }
 
-    if (req.user.roleName === 'ADMIN' && user.roleName === 'ADMIN') {
+    if (user.roleName === 'SUPER_ADMIN') {
       return res.status(403).json({
         success: false,
-        message: 'Admins can only deactivate Trainers and Students.',
+        message: 'Super Admin account cannot be disabled.',
       });
     }
 
