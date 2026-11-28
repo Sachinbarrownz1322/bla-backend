@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { User } from '../models/User.js';
 import { Role } from '../models/Role.js';
 import { OTRProfile } from '../models/OTRProfile.js';
+import { Notification } from '../models/Notification.js';
 import { VerificationOTP } from '../models/VerificationOTP.js';
 import { generateOTRNumber } from '../utils/otrGenerator.js';
 import { hashPassword } from '../utils/password.js';
@@ -300,7 +301,8 @@ export async function registerOTR(req, res, next) {
       education: data.education,
       trainingTrack: data.trainingTrack,
       preferredBatchMode: data.preferredBatchMode,
-      status: 'SUBMITTED',
+      status: 'VERIFIED',
+      verifiedAt: now,
     });
 
     const passwordHash = await hashPassword(data.password);
@@ -345,6 +347,15 @@ export async function registerOTR(req, res, next) {
         mobileVerified: isMobileVerified,
       },
     });
+
+    // Notify Admin & Super Admin in-app about new auto-verified OTR
+    await Notification.create({
+      targetRole: 'ADMIN',
+      type: 'SUCCESS',
+      title: `New OTR Registered & Auto-Verified: ${otrProfile.fullName}`,
+      message: `OTR ${otrProfile.otrNumber} | ${otrProfile.phone} | ${otrProfile.email} | Track: ${otrProfile.trainingTrack}`,
+      createdBy: user._id,
+    }).catch(() => {});
 
     // 7. Send OTR Confirmation Email via Brevo (never fail registration or duplicate OTR if email delivery fails)
     let confirmationEmailSent = false;

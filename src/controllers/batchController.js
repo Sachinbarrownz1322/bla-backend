@@ -25,6 +25,7 @@ export async function listBatches(req, res, next) {
       .populate('course', 'code title category durationWeeks')
       .populate('trainer', 'name email phone')
       .populate('coTrainers', 'name email')
+      .populate('students.student', 'name email phone')
       .sort({ startDate: -1 })
       .lean();
 
@@ -45,6 +46,7 @@ export async function getBatchById(req, res, next) {
       .populate('course', 'code title category durationWeeks')
       .populate('trainer', 'name email phone')
       .populate('coTrainers', 'name email')
+      .populate('students.student', 'name email phone')
       .populate('students.student', 'name email phone')
       .populate('students.otrProfile', 'otrNumber fullName trainingTrack status')
       .lean();
@@ -265,6 +267,89 @@ export async function updateEnrollmentStatus(req, res, next) {
       success: true,
       message: 'Enrollment status updated',
       enrollment: entry,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function deleteBatch(req, res, next) {
+  try {
+    const deleted = await Batch.findByIdAndDelete(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ success: false, message: 'Batch not found' });
+    }
+    await logAudit({
+      req,
+      actor: req.user.id,
+      actorEmail: req.user.email,
+      role: req.user.roleName,
+      action: 'BATCH_DELETED',
+      targetCollection: 'batches',
+      targetId: deleted._id,
+      details: { code: deleted.code },
+    });
+    return res.status(200).json({
+      success: true,
+      message: `Batch "${deleted.code}" deleted successfully.`,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function bulkEnrollStudents(req, res, next) {
+  try {
+    const { studentIds } = req.body;
+    if (!Array.isArray(studentIds) || studentIds.length === 0) {
+      return res.status(400).json({ success: false, message: 'Select at least one student to add.' });
+    }
+    const batch = await Batch.findById(req.params.id);
+    if (!batch) return res.status(404).json({ success: false, message: 'Batch not found' });
+
+    const existingSet = new Set(batch.students.map((s) => String(s.student)));
+    const students = await User.find({ _id: { $in: studentIds }, roleName: 'STUDENT' }).lean();
+    let added = 0;
+    for (const st of students) {
+      if (existingSet.has(String(st._id))) continue;
+      batch.students.push({
+        student: st._id,
+        otrProfile: st.otrProfile || null,
+        enrolledAt: new Date(),
+        status: 'ACTIVE',
+      });
+      existingSet.add(String(st._id));
+      added += 1;
+    }
+    await batch.save();
+    return res.status(200).json({
+      success: true,
+      message: `${added} student(s) added to batch ${batch.code}.`,
+      enrolledCount: batch.students.length,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function bulkRemoveStudents(req, res, next) {
+  try {
+    const { studentIds } = req.body;
+    if (!Array.isArray(studentIds) || studentIds.length === 0) {
+      return res.status(400).json({ success: false, message: 'Select at least one student to remove.' });
+    }
+    const batch = await Batch.findById(req.params.id);
+    if (!batch) return res.status(404).json({ success: false, message: 'Batch not found' });
+
+    const removeSet = new Set(studentIds.map((id) => String(id)));
+    const before = batch.students.length;
+    batch.students = batch.students.filter((s) => !removeSet.has(String(s.student)));
+    const removed = before - batch.students.length;
+    await batch.save();
+    return res.status(200).json({
+      success: true,
+      message: `${removed} student(s) removed from batch ${batch.code}.`,
+      enrolledCount: batch.students.length,
     });
   } catch (err) {
     return next(err);

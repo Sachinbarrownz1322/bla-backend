@@ -11,6 +11,7 @@ import {
   updateSuperAdminAccessEmail,
   listOTRProfiles,
   verifyOTRProfile,
+  updateOTRProfile,
   listRoles,
   listAuditLogs,
   sendStaffOtpSchema,
@@ -38,6 +39,7 @@ router.patch('/users/:id', validateBody(updateUserSchema), updateUser);
 router.patch('/users/:id/toggle-active', toggleUserActive);
 router.patch('/super-admin/access-email', authorizeRoles('SUPER_ADMIN'), validateBody(updateAccessEmailSchema), updateSuperAdminAccessEmail);
 router.get('/otr-profiles', listOTRProfiles);
+router.patch('/otr-profiles/:id', updateOTRProfile);
 router.patch('/otr-profiles/:id/verify', validateBody(verifyOTRSchema), verifyOTRProfile);
 router.get('/roles', listRoles);
 router.get('/audit-logs', listAuditLogs);

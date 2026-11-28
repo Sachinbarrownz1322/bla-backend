@@ -4,8 +4,11 @@ import {
   getBatchById,
   createBatch,
   updateBatch,
+  deleteBatch,
   enrollStudentInBatch,
   updateEnrollmentStatus,
+  bulkEnrollStudents,
+  bulkRemoveStudents,
 } from '../controllers/batchController.js';
 import { authenticate } from '../middleware/auth.js';
 import { authorizeRoles } from '../middleware/rbac.js';
@@ -25,7 +28,10 @@ router.get('/', listBatches);
 router.get('/:id', getBatchById);
 router.post('/', authorizeRoles('SUPER_ADMIN', 'ADMIN'), validateBody(createBatchSchema), createBatch);
 router.patch('/:id', authorizeRoles('SUPER_ADMIN', 'ADMIN'), validateBody(updateBatchSchema), updateBatch);
+router.delete('/:id', authorizeRoles('SUPER_ADMIN', 'ADMIN'), deleteBatch);
 router.post('/:id/enroll', authorizeRoles('SUPER_ADMIN', 'ADMIN'), validateBody(enrollStudentSchema), enrollStudentInBatch);
+router.post('/:id/bulk-enroll', authorizeRoles('SUPER_ADMIN', 'ADMIN'), bulkEnrollStudents);
+router.post('/:id/bulk-remove', authorizeRoles('SUPER_ADMIN', 'ADMIN'), bulkRemoveStudents);
 router.patch(
   '/:id/students/:studentId',
   authorizeRoles('SUPER_ADMIN', 'ADMIN'),

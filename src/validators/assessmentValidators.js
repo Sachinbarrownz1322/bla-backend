@@ -10,8 +10,10 @@ export const createAssessmentSchema = z.object({
     .min(3, 'Code must be at least 3 characters')
     .max(40)
     .toUpperCase(),
-  courseId: objectIdSchema,
-  batchId: objectIdSchema.nullable().optional(),
+  courseId: z.string().trim().optional(),
+  courseName: z.string().trim().max(120).optional().default(''),
+  batchId: z.string().trim().nullable().optional(),
+  batchName: z.string().trim().max(120).optional().default(''),
   description: z.string().trim().max(1000).optional().default(''),
   durationMinutes: z.coerce.number().int().min(1).max(360).default(60),
   totalMarks: z.coerce.number().min(1).max(1000).default(100),

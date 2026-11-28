@@ -530,6 +530,33 @@ export async function listOTRProfiles(req, res, next) {
   }
 }
 
+export async function updateOTRProfile(req, res, next) {
+  try {
+    const profile = await OTRProfile.findById(req.params.id);
+    if (!profile) return res.status(404).json({ success: false, message: 'OTR Profile not found' });
+
+    const { fullName, phone, email, trainingTrack, collegeName } = req.body;
+    if (fullName !== undefined) profile.fullName = String(fullName).trim();
+    if (phone !== undefined) profile.phone = String(phone).trim();
+    if (email !== undefined) profile.email = String(email).trim().toLowerCase();
+    if (trainingTrack !== undefined) profile.trainingTrack = String(trainingTrack).trim();
+    if (collegeName !== undefined) profile.collegeName = String(collegeName).trim();
+    await profile.save();
+
+    if (profile.user) {
+      await User.findByIdAndUpdate(profile.user, {
+        ...(fullName !== undefined ? { name: profile.fullName } : {}),
+        ...(phone !== undefined ? { phone: profile.phone } : {}),
+        ...(email !== undefined ? { email: profile.email } : {}),
+      }).catch(() => {});
+    }
+
+    return res.status(200).json({ success: true, message: 'OTR profile updated successfully', profile });
+  } catch (err) {
+    return next(err);
+  }
+}
+
 export async function verifyOTRProfile(req, res, next) {
   try {
     const { status, rejectionReason } = req.body;

@@ -17,12 +17,22 @@ const AssessmentSchema = new mongoose.Schema(
     course: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Course",
-      required: true,
+      default: null,
+    },
+    courseName: {
+      type: String,
+      default: "",
+      trim: true,
     },
     batch: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Batch",
       default: null,
+    },
+    batchName: {
+      type: String,
+      default: "",
+      trim: true,
     },
     description: {
       type: String,

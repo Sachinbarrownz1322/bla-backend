@@ -3,6 +3,7 @@ import {
   listAssessments,
   createAssessment,
   updateAssessment,
+  deleteAssessment,
   getAssessmentDetails,
   addQuestions,
   deleteQuestion,
@@ -39,6 +40,7 @@ router.post(
   validateBody(createAssessmentSchema),
   createAssessment
 );
+router.delete('/:id', authorizeRoles('ADMIN', 'SUPER_ADMIN', 'TRAINER'), deleteAssessment);
 router.patch(
   '/:id',
   authorizeRoles('ADMIN', 'SUPER_ADMIN', 'TRAINER'),

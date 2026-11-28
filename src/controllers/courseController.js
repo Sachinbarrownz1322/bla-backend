@@ -113,37 +113,10 @@ export async function updateCourse(req, res, next) {
 
 export async function deleteCourse(req, res, next) {
   try {
-    const linkedBatches = await Batch.countDocuments({ course: req.params.id });
-    if (linkedBatches > 0) {
-      const archived = await Course.findByIdAndUpdate(
-        req.params.id,
-        { $set: { isActive: false } },
-        { returnDocument: 'after' }
-      );
-      if (!archived) {
-        return res.status(404).json({ success: false, message: 'Course not found' });
-      }
-      await logAudit({
-        req,
-        actor: req.user.id,
-        actorEmail: req.user.email,
-        role: req.user.roleName,
-        action: 'COURSE_ARCHIVED',
-        targetCollection: 'courses',
-        targetId: archived._id,
-      });
-      return res.status(200).json({
-        success: true,
-        message: 'Course has linked batches and was archived (isActive = false).',
-        course: archived,
-      });
-    }
-
     const deleted = await Course.findByIdAndDelete(req.params.id);
     if (!deleted) {
       return res.status(404).json({ success: false, message: 'Course not found' });
     }
-
     await logAudit({
       req,
       actor: req.user.id,
@@ -152,12 +125,10 @@ export async function deleteCourse(req, res, next) {
       action: 'COURSE_DELETED',
       targetCollection: 'courses',
       targetId: deleted._id,
-      details: { code: deleted.code },
     });
-
     return res.status(200).json({
       success: true,
-      message: 'Course deleted successfully',
+      message: `Course "${deleted.title}" deleted successfully.`,
     });
   } catch (err) {
     return next(err);

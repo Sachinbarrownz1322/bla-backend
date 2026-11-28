@@ -182,7 +182,9 @@ export async function createAssessment(req, res, next) {
       title,
       code,
       courseId,
+      courseName,
       batchId,
+      batchName,
       description,
       durationMinutes,
       totalMarks,
@@ -194,9 +196,12 @@ export async function createAssessment(req, res, next) {
       status,
     } = req.body;
 
-    const course = await Course.findById(courseId).lean();
-    if (!course) {
-      return res.status(404).json({ success: false, message: 'Course not found' });
+    let course = null;
+    if (courseId) {
+      course = await Course.findById(courseId).lean();
+      if (!course) {
+        return res.status(404).json({ success: false, message: 'Course not found' });
+      }
     }
 
     if (batchId) {
@@ -228,8 +233,10 @@ export async function createAssessment(req, res, next) {
     const assessment = await Assessment.create({
       title,
       code,
-      course: courseId,
+      course: courseId || null,
+      courseName: courseName || course?.title || '',
       batch: batchId || null,
+      batchName: batchName || '',
       description,
       durationMinutes,
       totalMarks,
@@ -314,6 +321,21 @@ export async function updateAssessment(req, res, next) {
       success: true,
       message: 'Assessment updated',
       assessment,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function deleteAssessment(req, res, next) {
+  try {
+    const deleted = await Assessment.findByIdAndDelete(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ success: false, message: 'Assessment not found' });
+    }
+    return res.status(200).json({
+      success: true,
+      message: `Assessment "${deleted.title}" deleted successfully.`,
     });
   } catch (err) {
     return next(err);

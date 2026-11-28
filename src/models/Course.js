@@ -36,9 +36,21 @@ const CourseSchema = new mongoose.Schema(
     },
     durationWeeks: {
       type: Number,
-      required: true,
       default: 6,
       min: [1, "Duration must be at least 1 week"],
+    },
+    durationDays: {
+      type: Number,
+      default: 42,
+      min: [1, "Duration must be at least 1 day"],
+    },
+    startDate: {
+      type: Date,
+      default: null,
+    },
+    endDate: {
+      type: Date,
+      default: null,
     },
     fee: {
       amount: {
@@ -47,6 +59,9 @@ const CourseSchema = new mongoose.Schema(
         min: [0, "Course fee cannot be negative"],
       },
       currency: { type: String, default: "INR" },
+      feeType: { type: String, enum: ["ONE_TIME", "INSTALLMENT", "MONTHLY"], default: "ONE_TIME" },
+      discountPercent: { type: Number, default: 0, min: 0, max: 100 },
+      discountDueDate: { type: Date, default: null },
     },
     syllabusUrl: {
       type: String,

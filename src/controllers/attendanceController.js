@@ -36,6 +36,15 @@ export async function markAttendance(req, res, next) {
       return res.status(404).json({ success: false, message: 'Batch not found' });
     }
 
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const endStr = batch.endDate ? new Date(batch.endDate).toISOString().slice(0, 10) : null;
+    if (!batch.isActive || (endStr && todayStr > endStr)) {
+      return res.status(403).json({
+        success: false,
+        message: 'This batch has ended or is disabled. Attendance cannot be marked.',
+      });
+    }
+
     if (req.user.roleName === 'TRAINER' && !isTrainerAssigned(batch, req.user.id)) {
       return res.status(403).json({
         success: false,
@@ -121,6 +130,15 @@ export async function getBatchAttendance(req, res, next) {
     const batch = await Batch.findById(req.params.batchId).lean();
     if (!batch) {
       return res.status(404).json({ success: false, message: 'Batch not found' });
+    }
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const endStr = batch.endDate ? new Date(batch.endDate).toISOString().slice(0, 10) : null;
+    if (!batch.isActive || (endStr && todayStr > endStr)) {
+      return res.status(403).json({
+        success: false,
+        message: 'This batch has ended or is disabled. Attendance cannot be marked.',
+      });
     }
 
     if (req.user.roleName === 'TRAINER' && !isTrainerAssigned(batch, req.user.id)) {
