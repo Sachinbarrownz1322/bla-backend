@@ -82,6 +82,18 @@ const UserSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    registrationFeePaid: {
+      type: Boolean,
+      default: false,
+    },
+    registrationFeePaidAt: {
+      type: Date,
+      default: null,
+    },
+    registrationFeeAmount: {
+      type: Number,
+      default: 0,
+    },
   },
   {
     timestamps: true,

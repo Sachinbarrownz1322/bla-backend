@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import mongoose from 'mongoose';
 import { z } from 'zod';
 import { User } from '../models/User.js';
 import { Role } from '../models/Role.js';
@@ -552,6 +553,91 @@ export async function updateOTRProfile(req, res, next) {
     }
 
     return res.status(200).json({ success: true, message: 'OTR profile updated successfully', profile });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function verifyOTRMobile(req, res, next) {
+  try {
+    const { mobileVerified, remarks } = req.body;
+    if (typeof mobileVerified !== 'boolean') {
+      return res.status(400).json({
+        success: false,
+        message: 'mobileVerified must be a strict boolean (true or false).',
+      });
+    }
+
+    const profile = await OTRProfile.findById(req.params.id);
+    if (!profile) return res.status(404).json({ success: false, message: 'OTR Profile not found' });
+
+    const prevStatus = profile.mobileVerified ? 'VERIFIED' : 'PENDING';
+    const newStatus = mobileVerified ? 'VERIFIED' : 'PENDING';
+
+    // Idempotency guard: do not write duplicate audit logs if status is unchanged
+    if (Boolean(profile.mobileVerified) === mobileVerified) {
+      return res.status(200).json({
+        success: true,
+        message: `Mobile status is already ${newStatus}`,
+        profile,
+      });
+    }
+
+    const session = await mongoose.startSession();
+    let updatedProfile = null;
+    try {
+      await session.withTransaction(async () => {
+        updatedProfile = await OTRProfile.findByIdAndUpdate(
+          req.params.id,
+          {
+            $set: {
+              mobileVerified,
+              mobileVerifiedAt: mobileVerified ? new Date() : null,
+            },
+          },
+          { returnDocument: 'after', session }
+        );
+
+        if (profile.user) {
+          await User.findByIdAndUpdate(
+            profile.user,
+            { $set: { isPhoneVerified: mobileVerified } },
+            { session }
+          );
+        }
+
+        await AuditLog.create(
+          [
+            {
+              actor: req.user.id,
+              actorEmail: req.user.email,
+              role: req.user.roleName,
+              action: 'OTR_MOBILE_VERIFICATION_UPDATED',
+              targetCollection: 'otr_profiles',
+              targetId: String(profile._id),
+              ipAddress: req.ip || '',
+              userAgent: req.get('user-agent') || '',
+              details: {
+                otrNumber: profile.otrNumber,
+                phone: profile.phone,
+                previousStatus: prevStatus,
+                newStatus,
+                remarks: String(remarks || '').trim(),
+              },
+            },
+          ],
+          { session }
+        );
+      });
+    } finally {
+      await session.endSession();
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `Mobile status updated to ${newStatus}`,
+      profile: updatedProfile,
+    });
   } catch (err) {
     return next(err);
   }

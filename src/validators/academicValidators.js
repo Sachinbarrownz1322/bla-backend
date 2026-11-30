@@ -15,7 +15,8 @@ const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const BATCH_STATUSES = ['UPCOMING', 'ONGOING', 'COMPLETED', 'ARCHIVED'];
 
 export const createCourseSchema = z.object({
-  code: z.string().trim().min(2).max(40).toUpperCase(),
+  code: z.string().trim().max(40).toUpperCase().optional().default(''),
+  imageUrl: z.string().trim().max(5000000).optional().default(''),
   title: z.string().trim().min(3).max(160),
   slug: z
     .string()

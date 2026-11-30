@@ -4,6 +4,7 @@ import { PasswordResetToken } from '../models/PasswordResetToken.js';
 import { comparePassword, hashPassword } from '../utils/password.js';
 import { clearAuthCookie, getTokenFromRequest, setAuthCookie, signAuthToken, verifyAuthToken } from '../utils/jwt.js';
 import { logAudit } from '../utils/auditLogger.js';
+import { sendEmail, escapeHtml } from '../utils/messaging.js';
 
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCK_DURATION_MS = 15 * 60 * 1000;
@@ -204,13 +205,31 @@ export async function forgotPassword(req, res, next) {
     const user = await User.findOne({ email });
 
     if (user && user.isActive) {
-      const rawToken = crypto.randomBytes(32).toString('hex');
-      const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+      const otp = String(crypto.randomInt(100000, 999999));
+      const tokenHash = crypto.createHash('sha256').update(otp).digest('hex');
 
       await PasswordResetToken.create({
         user: user._id,
         tokenHash,
         expiresAt: new Date(Date.now() + 15 * 60 * 1000),
+      });
+
+      await sendEmail({
+        to: user.email,
+        toName: user.name,
+        subject: 'Password Reset OTP — Barrownz Learning Academy',
+        text: `Hello ${user.name || 'User'},\n\nYour password reset OTP is: ${otp}\nThis OTP is valid for 15 minutes.\n\nIf you did not request this, please ignore this email.`,
+        html: `
+          <div style="font-family:Segoe UI,Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
+            <h2 style="color:#2E3192;margin:0 0 12px;">Password Reset OTP</h2>
+            <p style="color:#334155;font-size:14px;">Hello ${escapeHtml(user.name || 'User')},</p>
+            <p style="color:#334155;font-size:14px;">Use the following 6-digit OTP to reset your password:</p>
+            <div style="background:#EEF6FC;border:1px solid #0071BC;border-radius:8px;padding:14px;text-align:center;margin:16px 0;">
+              <span style="font-size:24px;font-weight:800;letter-spacing:6px;color:#2E3192;">${otp}</span>
+            </div>
+            <p style="color:#64748b;font-size:12px;">This OTP expires in 15 minutes. Do not share it with anyone.</p>
+          </div>
+        `,
       });
 
       await logAudit({
@@ -222,7 +241,6 @@ export async function forgotPassword(req, res, next) {
         targetCollection: 'password_reset_tokens',
         targetId: user._id,
       });
-      // Email delivery integration will dispatch rawToken in Notification phase
     }
 
     // Generic response to prevent email enumeration
@@ -237,10 +255,19 @@ export async function forgotPassword(req, res, next) {
 
 export async function resetPassword(req, res, next) {
   try {
-    const { token, newPassword } = req.body;
-    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const { email, otp, newPassword } = req.body;
+    const user = await User.findOne({ email });
+    if (!user || !user.isActive) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid or expired password reset OTP',
+      });
+    }
+
+    const tokenHash = crypto.createHash('sha256').update(String(otp).trim()).digest('hex');
 
     const resetDoc = await PasswordResetToken.findOne({
+      user: user._id,
       tokenHash,
       usedAt: null,
       expiresAt: { $gt: new Date() },
@@ -249,15 +276,7 @@ export async function resetPassword(req, res, next) {
     if (!resetDoc) {
       return res.status(400).json({
         success: false,
-        message: 'Invalid or expired password reset token',
-      });
-    }
-
-    const user = await User.findById(resetDoc.user);
-    if (!user || !user.isActive) {
-      return res.status(400).json({
-        success: false,
-        message: 'Account not eligible for password reset',
+        message: 'Invalid or expired password reset OTP',
       });
     }
 

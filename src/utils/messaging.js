@@ -1,3 +1,5 @@
+import nodemailer from 'nodemailer';
+
 function configError(message) {
   const err = new Error(message);
   err.statusCode = 503;
@@ -13,72 +15,100 @@ export function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
-async function sendViaBrevo({ to, toName, subject, text, html }) {
-  const apiKey = (process.env.BREVO_API_KEY || '').trim();
-  const senderEmail = (process.env.EMAIL_FROM || '').trim();
-  const senderName = (process.env.EMAIL_FROM_NAME || 'Barrownz Learning Academy').trim();
-  const apiUrl = (process.env.BREVO_API_URL || 'https://api.brevo.com/v3/smtp/email').trim();
+let cachedTransporter = null;
+let cachedKey = '';
 
-  if (!apiKey || !senderEmail) {
+function getGmailConfig() {
+  const provider = (process.env.EMAIL_PROVIDER || 'gmail').trim().toLowerCase();
+  if (provider !== 'gmail') {
+    throw configError(`Unsupported EMAIL_PROVIDER "${provider}". Configure EMAIL_PROVIDER=gmail.`);
+  }
+
+  const user = (process.env.GMAIL_USER || '').trim();
+  const pass = (process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '').trim();
+  const fromName = (process.env.EMAIL_FROM_NAME || 'Barrownz Learning Academy').trim();
+
+  if (!user || !pass) {
     throw configError(
-      'Brevo email provider is not configured. Set BREVO_API_KEY and EMAIL_FROM in backend/.env.'
+      'Gmail SMTP is not configured. Set GMAIL_USER and GMAIL_APP_PASSWORD in backend/.env.'
     );
   }
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 10000);
-
-  try {
-    const res = await fetch(apiUrl, {
-      method: 'POST',
-      headers: {
-        accept: 'application/json',
-        'content-type': 'application/json',
-        'api-key': apiKey,
-      },
-      body: JSON.stringify({
-        sender: { name: senderName, email: senderEmail },
-        to: [{ email: to, ...(toName ? { name: toName } : {}) }],
-        subject,
-        textContent: text,
-        htmlContent: html,
-      }),
-      signal: controller.signal,
-    });
-
-    if (!res.ok) {
-      let errMsg = `Brevo API rejected request (${res.status})`;
-      try {
-        const body = await res.json();
-        if (body?.message) errMsg = `Brevo API error (${res.status}): ${body.message}`;
-      } catch {
-        // ignore parse failure
-      }
-      const err = new Error(errMsg);
-      err.statusCode = res.status === 401 || res.status === 403 ? 502 : 502;
-      throw err;
-    }
-
-    const data = await res.json().catch(() => ({}));
-    return { delivered: true, provider: 'brevo', messageId: data?.messageId || null };
-  } catch (err) {
-    if (err.name === 'AbortError') {
-      const timeoutErr = new Error('Brevo email request timed out. Please try again.');
-      timeoutErr.statusCode = 504;
-      throw timeoutErr;
-    }
-    throw err;
-  } finally {
-    clearTimeout(timeoutId);
-  }
+  return { user, pass, fromName };
 }
 
-export async function sendEmail({ to, toName, subject, text, html }) {
-  const provider = (process.env.EMAIL_PROVIDER || 'brevo').trim().toLowerCase();
-  if (provider !== 'brevo') {
-    throw configError(`Unsupported EMAIL_PROVIDER "${provider}". Configure EMAIL_PROVIDER=brevo.`);
+function getTransporter() {
+  const { user, pass } = getGmailConfig();
+  const key = `${user}:${pass.length}`;
+  if (!cachedTransporter || cachedKey !== key) {
+    cachedTransporter = nodemailer.createTransport({
+      host: 'smtp.gmail.com',
+      port: 587,
+      secure: false,
+      requireTLS: true,
+      auth: { user, pass },
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000,
+    });
+    cachedKey = key;
   }
-  return sendViaBrevo({ to, toName, subject, text, html });
+  return cachedTransporter;
+}
+
+export async function verifyEmailTransport() {
+  const transporter = getTransporter();
+  await transporter.verify();
+  return { ok: true, provider: 'gmail' };
+}
+
+function isTransientSmtpError(err) {
+  const code = String(err?.code || '').toUpperCase();
+  return code === 'ETIMEDOUT' || code === 'ECONNRESET' || code === 'ECONNREFUSED';
+}
+
+export async function sendEmail({ to, toName, subject, text, html }, _transportOverride = null) {
+  const recipient = String(to || '').trim();
+  if (!recipient || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
+    const err = new Error('Invalid recipient email address.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const { user, fromName } = getGmailConfig();
+  const transporter = _transportOverride || getTransporter();
+  const mailOptions = {
+    from: `"${fromName}" <${user}>`,
+    to: toName ? `"${toName}" <${recipient}>` : recipient,
+    subject,
+    text,
+    html,
+  };
+
+  let lastErr = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const info = await transporter.sendMail(mailOptions);
+      return { delivered: true, provider: 'gmail', messageId: info?.messageId || null };
+    } catch (err) {
+      lastErr = err;
+      if (attempt === 0 && isTransientSmtpError(err)) {
+        continue;
+      }
+      break;
+    }
+  }
+
+  const code = String(lastErr?.code || '').toUpperCase();
+  if (code === 'ETIMEDOUT' || lastErr?.name === 'AbortError') {
+    const timeoutErr = new Error('Email delivery timed out. Please try again.');
+    timeoutErr.statusCode = 504;
+    throw timeoutErr;
+  }
+
+  const safeErr = new Error('Unable to send email at this time. Please try again later.');
+  safeErr.statusCode = 502;
+  throw safeErr;
 }
 
 export async function sendSMS({ to, message }) {

@@ -20,6 +20,7 @@ export const forgotPasswordSchema = z.object({
 });
 
 export const resetPasswordSchema = z.object({
-  token: z.string().trim().min(16, 'Invalid reset token'),
+  email: z.string().trim().email('Valid email is required').toLowerCase(),
+  otp: z.string().trim().length(6, '6-digit OTP is required'),
   newPassword: strongPassword,
 });

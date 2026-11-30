@@ -43,7 +43,12 @@ export async function listCourses(req, res, next) {
 
 export async function createCourse(req, res, next) {
   try {
-    const { code, slug } = req.body;
+    const slug = String(req.body.slug || '').trim().toLowerCase();
+    const rawCode = String(req.body.code || '').trim().toUpperCase();
+    const code =
+      rawCode ||
+      `BLA-${slug.replace(/[^a-z0-9]/g, '').slice(0, 6).toUpperCase()}-${Date.now().toString().slice(-4)}`;
+
     const existing = await Course.findOne({ $or: [{ code }, { slug }] }).lean();
     if (existing) {
       return res.status(409).json({
@@ -52,7 +57,7 @@ export async function createCourse(req, res, next) {
       });
     }
 
-    const course = await Course.create(req.body);
+    const course = await Course.create({ ...req.body, code, slug });
 
     await logAudit({
       req,

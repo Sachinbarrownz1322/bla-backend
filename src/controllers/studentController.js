@@ -1,4 +1,7 @@
+import fs from 'fs';
+import path from 'path';
 import { z } from 'zod';
+import { PRIVATE_DOCUMENTS_DIR } from '../middleware/uploadDocument.js';
 import { OTRProfile } from '../models/OTRProfile.js';
 import { Batch } from '../models/Batch.js';
 import { Attendance } from '../models/Attendance.js';
@@ -174,6 +177,143 @@ export async function getStudentDocuments(req, res, next) {
       success: true,
       count: documents.length,
       documents,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+const ALLOWED_DOC_TYPES = ['MARKSHEET', 'COLLEGE_ID', 'PHOTO', 'SIGNATURE', 'CERTIFICATE', 'OTHER'];
+
+export async function uploadStudentDocument(req, res, next) {
+  try {
+    if (!req.user.otrProfile) {
+      if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      return res.status(400).json({
+        success: false,
+        message: 'OTR profile is required before uploading documents.',
+      });
+    }
+
+    if (!req.file) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please select a file to upload.',
+      });
+    }
+
+    const docType = String(req.body?.docType || '').toUpperCase().trim();
+    if (!ALLOWED_DOC_TYPES.includes(docType)) {
+      if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      return res.status(400).json({
+        success: false,
+        message: `Invalid document type. Allowed: ${ALLOWED_DOC_TYPES.join(', ')}`,
+      });
+    }
+
+    const safeOriginalName = path.basename(req.file.originalname || req.file.filename);
+    const created = await StudentDocument.create({
+      otrProfile: req.user.otrProfile,
+      user: req.user.id,
+      docType,
+      fileName: safeOriginalName,
+      fileUrl: `/api/student/documents/pending/download`,
+      storageKey: req.file.filename,
+      fileSize: req.file.size,
+      mimeType: req.file.mimetype,
+      isVerified: false,
+    });
+
+    created.fileUrl = `/api/student/documents/${created._id}/download`;
+    await created.save();
+
+    const responseDoc = created.toObject();
+    delete responseDoc.storageKey;
+
+    return res.status(201).json({
+      success: true,
+      message: 'Document uploaded successfully.',
+      document: responseDoc,
+    });
+  } catch (err) {
+    if (req.file?.path && fs.existsSync(req.file.path)) {
+      fs.unlinkSync(req.file.path);
+    }
+    return next(err);
+  }
+}
+
+export async function downloadStudentDocument(req, res, next) {
+  try {
+    if (!req.user.otrProfile) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    const doc = await StudentDocument.findById(req.params.id).lean();
+    if (!doc) {
+      return res.status(404).json({ success: false, message: 'Document not found.' });
+    }
+
+    if (String(doc.otrProfile) !== String(req.user.otrProfile)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied: you can only download your own documents.',
+      });
+    }
+
+    const safeKey = path.basename(doc.storageKey || '');
+    if (!safeKey) {
+      return res.status(404).json({ success: false, message: 'File not available in storage.' });
+    }
+
+    const resolvedPath = path.resolve(PRIVATE_DOCUMENTS_DIR, safeKey);
+    if (!resolvedPath.startsWith(PRIVATE_DOCUMENTS_DIR + path.sep) || !fs.existsSync(resolvedPath)) {
+      return res.status(404).json({ success: false, message: 'File not found on server.' });
+    }
+
+    return res.download(resolvedPath, path.basename(doc.fileName || safeKey));
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function deleteStudentDocument(req, res, next) {
+  try {
+    if (!req.user.otrProfile) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    const doc = await StudentDocument.findById(req.params.id);
+    if (!doc) {
+      return res.status(404).json({ success: false, message: 'Document not found.' });
+    }
+
+    if (String(doc.otrProfile) !== String(req.user.otrProfile)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied: you can only delete your own documents.',
+      });
+    }
+
+    if (doc.isVerified) {
+      return res.status(403).json({
+        success: false,
+        message: 'Verified documents cannot be deleted.',
+      });
+    }
+
+    const safeKey = path.basename(doc.storageKey || '');
+    if (safeKey) {
+      const resolvedPath = path.resolve(PRIVATE_DOCUMENTS_DIR, safeKey);
+      if (resolvedPath.startsWith(PRIVATE_DOCUMENTS_DIR + path.sep) && fs.existsSync(resolvedPath)) {
+        fs.unlinkSync(resolvedPath);
+      }
+    }
+
+    await doc.deleteOne();
+    return res.status(200).json({
+      success: true,
+      message: 'Document deleted successfully.',
     });
   } catch (err) {
     return next(err);

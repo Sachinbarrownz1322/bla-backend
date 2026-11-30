@@ -8,6 +8,11 @@ const CourseSchema = new mongoose.Schema(
       unique: true,
       uppercase: true,
       trim: true,
+    },
+    imageUrl: {
+      type: String,
+      trim: true,
+      default: '',
     }, // e.g., BLA-FS-MERN, BLA-PY-AI, BLA-DM-SEO
     title: {
       type: String,

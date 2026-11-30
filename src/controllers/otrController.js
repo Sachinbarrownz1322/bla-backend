@@ -295,8 +295,8 @@ export async function registerOTR(req, res, next) {
       alternatePhone: data.alternatePhone ? normalizeIndianPhone(data.alternatePhone) : '',
       emailVerified: true,
       emailVerifiedAt: emailOtpRecord.verifiedAt || now,
-      mobileVerified: isMobileVerified,
-      mobileVerifiedAt: isMobileVerified ? mobileOtpRecord.verifiedAt || now : null,
+      mobileVerified: false,
+      mobileVerifiedAt: null,
       address: data.address,
       education: data.education,
       trainingTrack: data.trainingTrack,
@@ -357,7 +357,7 @@ export async function registerOTR(req, res, next) {
       createdBy: user._id,
     }).catch(() => {});
 
-    // 7. Send OTR Confirmation Email via Brevo (never fail registration or duplicate OTR if email delivery fails)
+    // 7. Send OTR Confirmation Email via Gmail SMTP (never fail registration or duplicate OTR if email delivery fails)
     let confirmationEmailSent = false;
     let confirmationEmailError = '';
     try {

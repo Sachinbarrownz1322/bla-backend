@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import {
+  listPublicCourses,
   listCourses,
   createCourse,
   updateCourse,
@@ -11,6 +12,8 @@ import { validateBody } from '../middleware/validate.js';
 import { createCourseSchema, updateCourseSchema } from '../validators/academicValidators.js';
 
 const router = Router();
+
+router.get('/public', listPublicCourses);
 
 router.use(authenticate);
 

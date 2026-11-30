@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { Assessment } from '../models/Assessment.js';
 import { Question } from '../models/Question.js';
 import { TestSubmission } from '../models/TestSubmission.js';
@@ -25,10 +26,10 @@ async function canTrainerManageAssessment(userId, assessment) {
   return Boolean(courseBatch);
 }
 
-async function finalizeAndGradeSubmission(submission, assessment, autoSubmitted = false) {
-  const questions = await Question.find({ assessment: assessment._id })
-    .select('+correctOption')
-    .lean();
+async function finalizeAndGradeSubmission(submission, assessment, autoSubmitted = false, session = null) {
+  const qQuery = Question.find({ assessment: assessment._id }).select('+correctOption');
+  if (session) qQuery.session(session);
+  const questions = await qQuery.lean();
   const questionMap = new Map(questions.map((q) => [String(q._id), q]));
 
   const answerMap = new Map();
@@ -94,7 +95,7 @@ async function finalizeAndGradeSubmission(submission, assessment, autoSubmitted 
   submission.submittedAt = new Date();
   submission.status = autoSubmitted ? 'AUTO_SUBMITTED' : 'SUBMITTED';
 
-  await submission.save();
+  await submission.save(session ? { session } : undefined);
   return submission;
 }
 
@@ -692,58 +693,74 @@ export async function logProctorEvent(req, res, next) {
 }
 
 export async function submitAssessment(req, res, next) {
+  const session = await mongoose.startSession();
   try {
     const assessment = await Assessment.findById(req.params.id).lean();
     if (!assessment) {
       return res.status(404).json({ success: false, message: 'Assessment not found' });
     }
 
-    const submission = await TestSubmission.findOne({
-      assessment: assessment._id,
-      student: req.user.id,
+    let finalSubmission = null;
+    let alreadySubmitted = false;
+
+    await session.withTransaction(async () => {
+      const submission = await TestSubmission.findOne({
+        assessment: assessment._id,
+        student: req.user.id,
+      }).session(session);
+
+      if (!submission) {
+        const err = new Error('Submission not found');
+        err.status = 404;
+        throw err;
+      }
+
+      if (submission.status !== 'IN_PROGRESS') {
+        alreadySubmitted = true;
+        finalSubmission = submission;
+        return;
+      }
+
+      const isTimeUp = getRemainingSeconds(submission, assessment) <= 0;
+
+      // Only merge final payload answers if time has NOT expired
+      if (!isTimeUp && Array.isArray(req.body.answers)) {
+        const answerMap = new Map(submission.answers.map((a) => [String(a.question), a]));
+        for (const incoming of req.body.answers) {
+          answerMap.set(String(incoming.questionId), {
+            question: incoming.questionId,
+            selectedOption: incoming.selectedOption,
+            timeSpentSeconds: incoming.timeSpentSeconds || 0,
+          });
+        }
+        submission.answers = Array.from(answerMap.values());
+      }
+
+      finalSubmission = await finalizeAndGradeSubmission(
+        submission,
+        assessment,
+        Boolean(req.body.autoSubmitted || isTimeUp),
+        session
+      );
     });
 
-    if (!submission) {
-      return res.status(404).json({ success: false, message: 'Submission not found' });
-    }
-
-    if (submission.status !== 'IN_PROGRESS') {
+    if (alreadySubmitted) {
       return res.status(200).json({
         success: true,
         message: 'Assessment already submitted',
         result: {
-          status: submission.status,
-          totalQuestions: submission.totalQuestions,
-          attemptedCount: submission.attemptedCount,
-          correctCount: submission.correctCount,
-          wrongCount: submission.wrongCount,
-          scoreObtained: submission.scoreObtained,
-          percentage: submission.percentage,
-          isPassed: submission.isPassed,
-          submittedAt: submission.submittedAt,
+          status: finalSubmission.status,
+          totalQuestions: finalSubmission.totalQuestions,
+          attemptedCount: finalSubmission.attemptedCount,
+          correctCount: finalSubmission.correctCount,
+          wrongCount: finalSubmission.wrongCount,
+          scoreObtained: finalSubmission.scoreObtained,
+          percentage: finalSubmission.percentage,
+          isPassed: finalSubmission.isPassed,
+          submittedAt: finalSubmission.submittedAt,
         },
       });
     }
-
-    // Merge final payload answers if provided
-    if (Array.isArray(req.body.answers)) {
-      const answerMap = new Map(submission.answers.map((a) => [String(a.question), a]));
-      for (const incoming of req.body.answers) {
-        answerMap.set(String(incoming.questionId), {
-          question: incoming.questionId,
-          selectedOption: incoming.selectedOption,
-          timeSpentSeconds: incoming.timeSpentSeconds || 0,
-        });
-      }
-      submission.answers = Array.from(answerMap.values());
-    }
-
-    const isTimeUp = getRemainingSeconds(submission, assessment) <= 0;
-    await finalizeAndGradeSubmission(
-      submission,
-      assessment,
-      Boolean(req.body.autoSubmitted || isTimeUp)
-    );
 
     await logAudit({
       req,
@@ -752,12 +769,12 @@ export async function submitAssessment(req, res, next) {
       role: req.user.roleName,
       action: 'ASSESSMENT_SUBMITTED',
       targetCollection: 'test_submissions',
-      targetId: submission._id,
+      targetId: finalSubmission._id,
       details: {
         assessmentCode: assessment.code,
-        scoreObtained: submission.scoreObtained,
-        percentage: submission.percentage,
-        isPassed: submission.isPassed,
+        scoreObtained: finalSubmission.scoreObtained,
+        percentage: finalSubmission.percentage,
+        isPassed: finalSubmission.isPassed,
       },
     });
 
@@ -765,19 +782,24 @@ export async function submitAssessment(req, res, next) {
       success: true,
       message: 'Assessment submitted and graded successfully',
       result: {
-        status: submission.status,
-        totalQuestions: submission.totalQuestions,
-        attemptedCount: submission.attemptedCount,
-        correctCount: submission.correctCount,
-        wrongCount: submission.wrongCount,
-        scoreObtained: submission.scoreObtained,
-        percentage: submission.percentage,
-        isPassed: submission.isPassed,
-        submittedAt: submission.submittedAt,
+        status: finalSubmission.status,
+        totalQuestions: finalSubmission.totalQuestions,
+        attemptedCount: finalSubmission.attemptedCount,
+        correctCount: finalSubmission.correctCount,
+        wrongCount: finalSubmission.wrongCount,
+        scoreObtained: finalSubmission.scoreObtained,
+        percentage: finalSubmission.percentage,
+        isPassed: finalSubmission.isPassed,
+        submittedAt: finalSubmission.submittedAt,
       },
     });
   } catch (err) {
+    if (err.status === 404) {
+      return res.status(404).json({ success: false, message: err.message });
+    }
     return next(err);
+  } finally {
+    await session.endSession();
   }
 }
 
