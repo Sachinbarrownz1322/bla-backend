@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import crypto from 'crypto';
+import Razorpay from 'razorpay';
 import { TrainingRegistration } from '../models/TrainingRegistration.js';
 import { OTRProfile } from '../models/OTRProfile.js';
 import User from '../models/User.js';
@@ -8,8 +9,47 @@ import { hashPassword } from '../utils/password.js';
 import { generateOTRNumber } from '../utils/otrGenerator.js';
 import { authenticate } from '../middleware/auth.js';
 import { authorizeRoles } from '../middleware/rbac.js';
+import { sendRegistrationConfirmationEmail } from '../utils/messaging.js';
 
 const router = Router();
+
+function getRazorpayClient() {
+  const keyId = (process.env.RAZORPAY_KEY_ID || '').trim();
+  const keySecret = (process.env.RAZORPAY_KEY_SECRET || '').trim();
+  if (!keyId || !keySecret) {
+    const err = new Error('Razorpay is not configured on the server.');
+    err.statusCode = 503;
+    throw err;
+  }
+  return { client: new Razorpay({ key_id: keyId, key_secret: keySecret }), keyId, keySecret };
+}
+
+router.post('/create-order', async (req, res, next) => {
+  try {
+    const { amountPaid } = req.body;
+    const amount = Number(amountPaid);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({ success: false, message: 'Valid amount is required.' });
+    }
+
+    const { client, keyId } = getRazorpayClient();
+    const order = await client.orders.create({
+      amount: Math.round(amount * 100),
+      currency: 'INR',
+      receipt: `bla_reg_${Date.now()}`,
+    });
+
+    return res.status(200).json({
+      success: true,
+      orderId: order.id,
+      amount: order.amount,
+      currency: order.currency,
+      keyId,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
 
 router.post('/', async (req, res, next) => {
   try {
@@ -27,6 +67,9 @@ router.post('/', async (req, res, next) => {
       collegeName,
       paymentType,
       amountPaid,
+      razorpay_order_id,
+      razorpay_payment_id,
+      razorpay_signature,
     } = req.body;
 
     if (!trainingMode || !mobile || !fullName || !trainingType || !technology || !education || !currentYear || !fatherName || !collegeName) {
@@ -36,7 +79,26 @@ router.post('/', async (req, res, next) => {
       });
     }
 
-    const transactionRef = `TESTPAY-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
+      return res.status(400).json({
+        success: false,
+        message: 'Razorpay payment verification details are required.',
+      });
+    }
+
+    const { keySecret } = getRazorpayClient();
+    const expectedSignature = crypto
+      .createHmac('sha256', keySecret)
+      .update(`${razorpay_order_id}|${razorpay_payment_id}`)
+      .digest('hex');
+
+    if (expectedSignature !== razorpay_signature) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid Razorpay payment signature.',
+      });
+    }
+
     const cleanPhone = String(mobile).trim();
     const cleanEmail = String(email || `${cleanPhone}@student.barrownz.in`).trim().toLowerCase();
 
@@ -55,13 +117,14 @@ router.post('/', async (req, res, next) => {
       paymentType: paymentType === 'FULL' ? 'FULL' : 'REGISTRATION',
       amountPaid: Number(amountPaid || 500),
       paymentStatus: 'PAID',
-      paymentMode: 'TEST_PAY',
-      transactionRef,
+      paymentMode: 'RAZORPAY',
+      transactionRef: razorpay_payment_id,
     });
 
     // Link or create permanent OTRProfile + Student User account
     let otr = await OTRProfile.findOne({ $or: [{ phone: cleanPhone }, { email: cleanEmail }] });
     let user = await User.findOne({ $or: [{ phone: cleanPhone }, { email: cleanEmail }] });
+    const isNewStudent = !user;
 
     if (!user) {
       const studentRole = await Role.findOne({ name: 'STUDENT' });
@@ -113,9 +176,21 @@ router.post('/', async (req, res, next) => {
       await user.save();
     }
 
+    const websiteOrigin = (process.env.ALLOWED_ORIGINS || 'http://localhost:3000').split(',')[0].trim();
+    sendRegistrationConfirmationEmail({
+      to: cleanEmail,
+      toName: fullName,
+      otrNumber: otr.otrNumber,
+      courseName: `${technology} (${trainingType})`,
+      paymentStatus: isNewStudent
+        ? `PAID | Login ID: ${cleanEmail} | Default Password: ${cleanPhone}`
+        : 'PAID',
+      loginUrl: `${websiteOrigin}/login?mode=student`,
+    }).catch(() => {});
+
     return res.status(201).json({
       success: true,
-      message: 'Training registration and test payment completed.',
+      message: 'Training registration and Razorpay payment completed.',
       otrNumber: otr.otrNumber,
       loginEmail: user.email,
       registration,

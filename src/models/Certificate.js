@@ -57,6 +57,19 @@ const CertificateSchema = new mongoose.Schema(
       type: String,
       default: "A",
     },
+    category: {
+      type: String,
+      trim: true,
+      default: "General Academic",
+    },
+    themeConfig: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    templateConfig: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
     qrCodeData: {
       type: String,
       default: "",

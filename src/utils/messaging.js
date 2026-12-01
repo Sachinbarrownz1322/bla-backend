@@ -18,6 +18,26 @@ export function escapeHtml(value) {
 let cachedTransporter = null;
 let cachedKey = '';
 
+const emailHealth = {
+  provider: 'gmail',
+  lastSuccessAt: null,
+  lastFailureAt: null,
+  lastErrorCategory: null,
+  authErrorCount: 0,
+  quotaBlockedCount: 0,
+  failedCount: 0,
+};
+
+export function getEmailHealthStatus() {
+  const user = (process.env.GMAIL_USER || '').trim();
+  const pass = (process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '').trim();
+  return {
+    provider: 'gmail',
+    configured: Boolean(user && pass),
+    ...emailHealth,
+  };
+}
+
 function getGmailConfig() {
   const provider = (process.env.EMAIL_PROVIDER || 'gmail').trim().toLowerCase();
   if (provider !== 'gmail') {
@@ -27,25 +47,27 @@ function getGmailConfig() {
   const user = (process.env.GMAIL_USER || '').trim();
   const pass = (process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '').trim();
   const fromName = (process.env.EMAIL_FROM_NAME || 'Barrownz Learning Academy').trim();
+  const fromAddress = (process.env.EMAIL_FROM_ADDRESS || user).trim();
+  const port = Number(process.env.SMTP_PORT || 587) === 465 ? 465 : 587;
 
   if (!user || !pass) {
     throw configError(
-      'Gmail SMTP is not configured. Set GMAIL_USER and GMAIL_APP_PASSWORD in backend/.env.'
+      'Email service is temporarily unavailable. Please contact the system administrator.'
     );
   }
 
-  return { user, pass, fromName };
+  return { user, pass, fromName, fromAddress, port };
 }
 
 function getTransporter() {
-  const { user, pass } = getGmailConfig();
-  const key = `${user}:${pass.length}`;
+  const { user, pass, port } = getGmailConfig();
+  const key = `${user}:${pass.length}:${port}`;
   if (!cachedTransporter || cachedKey !== key) {
     cachedTransporter = nodemailer.createTransport({
       host: 'smtp.gmail.com',
-      port: 587,
-      secure: false,
-      requireTLS: true,
+      port,
+      secure: port === 465,
+      requireTLS: port !== 465,
       auth: { user, pass },
       connectionTimeout: 10000,
       greetingTimeout: 10000,
@@ -62,9 +84,24 @@ export async function verifyEmailTransport() {
   return { ok: true, provider: 'gmail' };
 }
 
-function isTransientSmtpError(err) {
+export function classifySmtpError(err) {
   const code = String(err?.code || '').toUpperCase();
-  return code === 'ETIMEDOUT' || code === 'ECONNRESET' || code === 'ECONNREFUSED';
+  const responseCode = Number(err?.responseCode || 0);
+  const msg = String(err?.message || '').toLowerCase();
+
+  if (code === 'EAUTH' || responseCode === 535 || responseCode === 534) {
+    return { category: 'AUTH_ERROR', retryable: false, statusCode: 502, userMessage: 'Email service is temporarily unavailable. Please contact the system administrator.' };
+  }
+  if (msg.includes('daily') || msg.includes('quota') || msg.includes('5.4.5') || (responseCode === 421 && msg.includes('limit'))) {
+    return { category: 'QUOTA_BLOCKED', retryable: false, statusCode: 429, userMessage: 'Email delivery is temporarily unavailable due to a sending limit. Please try again later or contact BLA support.' };
+  }
+  if (responseCode === 550 || responseCode === 553 || responseCode === 501) {
+    return { category: 'RECIPIENT_ERROR', retryable: false, statusCode: 400, userMessage: 'Unable to deliver email to the provided address.' };
+  }
+  if (code === 'ETIMEDOUT' || code === 'ECONNRESET' || code === 'ECONNREFUSED' || responseCode === 421 || responseCode === 450 || responseCode === 451 || responseCode === 454) {
+    return { category: 'TRANSIENT_ERROR', retryable: true, statusCode: 504, userMessage: "We couldn't send your verification email right now. Please try again after a few minutes." };
+  }
+  return { category: 'UNKNOWN_ERROR', retryable: false, statusCode: 502, userMessage: "We couldn't send your verification email right now. Please try again after a few minutes." };
 }
 
 export async function sendEmail({ to, toName, subject, text, html }, _transportOverride = null) {
@@ -75,10 +112,10 @@ export async function sendEmail({ to, toName, subject, text, html }, _transportO
     throw err;
   }
 
-  const { user, fromName } = getGmailConfig();
+  const { fromName, fromAddress } = getGmailConfig();
   const transporter = _transportOverride || getTransporter();
   const mailOptions = {
-    from: `"${fromName}" <${user}>`,
+    from: `"${fromName}" <${fromAddress}>`,
     to: toName ? `"${toName}" <${recipient}>` : recipient,
     subject,
     text,
@@ -86,29 +123,146 @@ export async function sendEmail({ to, toName, subject, text, html }, _transportO
   };
 
   let lastErr = null;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  let lastClass = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       const info = await transporter.sendMail(mailOptions);
+      emailHealth.lastSuccessAt = new Date().toISOString();
       return { delivered: true, provider: 'gmail', messageId: info?.messageId || null };
     } catch (err) {
       lastErr = err;
-      if (attempt === 0 && isTransientSmtpError(err)) {
+      lastClass = classifySmtpError(err);
+      if (attempt < 2 && lastClass.retryable) {
+        const delayMs = 150 * Math.pow(2, attempt) + Math.floor(Math.random() * 50);
+        await new Promise((r) => setTimeout(r, delayMs));
         continue;
       }
       break;
     }
   }
 
-  const code = String(lastErr?.code || '').toUpperCase();
-  if (code === 'ETIMEDOUT' || lastErr?.name === 'AbortError') {
-    const timeoutErr = new Error('Email delivery timed out. Please try again.');
-    timeoutErr.statusCode = 504;
-    throw timeoutErr;
-  }
+  emailHealth.lastFailureAt = new Date().toISOString();
+  emailHealth.lastErrorCategory = lastClass?.category || 'UNKNOWN_ERROR';
+  emailHealth.failedCount += 1;
+  if (lastClass?.category === 'AUTH_ERROR') emailHealth.authErrorCount += 1;
+  if (lastClass?.category === 'QUOTA_BLOCKED') emailHealth.quotaBlockedCount += 1;
 
-  const safeErr = new Error('Unable to send email at this time. Please try again later.');
-  safeErr.statusCode = 502;
+  const safeErr = new Error(lastClass?.userMessage || "We couldn't send your verification email right now. Please try again after a few minutes.");
+  safeErr.statusCode = lastClass?.statusCode || 502;
+  safeErr.category = lastClass?.category || 'UNKNOWN_ERROR';
   throw safeErr;
+}
+
+function renderBlaEmailLayout({ heading, bodyHtml }) {
+  return `
+    <div style="background-color:#F4F7FC;padding:24px 12px;font-family:Segoe UI,Arial,sans-serif;color:#20243A;">
+      <div style="max-width:560px;margin:0 auto;background:#FFFFFF;border-radius:12px;overflow:hidden;border:1px solid #E2E8F0;">
+        <div style="background-color:#2E3192;padding:20px 24px;text-align:center;">
+          <div style="font-size:18px;font-weight:800;color:#FFFFFF;letter-spacing:0.5px;">BARROWNZ LEARNING ACADEMY</div>
+          <div style="font-size:11px;color:#CBD5E1;margin-top:4px;">Educate • Innovate • Connect • Inspire</div>
+        </div>
+        <div style="padding:24px;">
+          <h2 style="margin:0 0 14px;font-size:18px;color:#2E3192;">${escapeHtml(heading)}</h2>
+          ${bodyHtml}
+        </div>
+        <div style="background:#F8FAFC;padding:14px 24px;border-top:1px solid #E2E8F0;text-align:center;font-size:11px;color:#64748B;">
+          © ${new Date().getFullYear()} Barrownz Learning Academy. All rights reserved.<br/>
+          <a href="https://barrownzlearning.com" style="color:#0071BC;text-decoration:none;">www.barrownz.com</a>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export async function sendOtpEmail({ to, toName, otp, expiryMinutes = 10 }, transportOverride = null) {
+  const safeName = escapeHtml(toName || 'Student');
+  const html = renderBlaEmailLayout({
+    heading: 'Verify Your Email Address',
+    bodyHtml: `
+      <p style="font-size:14px;line-height:1.6;">Hello ${safeName},</p>
+      <p style="font-size:14px;line-height:1.6;">Use the 6-digit verification code below to verify your email:</p>
+      <div style="background:#EEF6FC;border:1px solid #0071BC;border-radius:8px;padding:14px;text-align:center;margin:16px 0;">
+        <span style="font-size:26px;font-weight:800;letter-spacing:6px;color:#2E3192;">${escapeHtml(otp)}</span>
+      </div>
+      <p style="font-size:12px;color:#64748B;">This code expires in ${expiryMinutes} minutes. Never share your OTP with anyone.</p>
+    `,
+  });
+  const text = `Hello ${toName || 'Student'},\n\nYour BLA verification OTP is: ${otp}\nValid for ${expiryMinutes} minutes. Never share your OTP.`;
+  return sendEmail({ to, toName, subject: 'Verify Your Email — Barrownz Learning Academy', text, html }, transportOverride);
+}
+
+export async function sendPasswordResetEmail({ to, toName, otp, expiryMinutes = 15 }, transportOverride = null) {
+  const safeName = escapeHtml(toName || 'User');
+  const html = renderBlaEmailLayout({
+    heading: 'Password Reset Request',
+    bodyHtml: `
+      <p style="font-size:14px;line-height:1.6;">Hello ${safeName},</p>
+      <p style="font-size:14px;line-height:1.6;">Use this 6-digit OTP to reset your password:</p>
+      <div style="background:#EEF6FC;border:1px solid #0071BC;border-radius:8px;padding:14px;text-align:center;margin:16px 0;">
+        <span style="font-size:26px;font-weight:800;letter-spacing:6px;color:#2E3192;">${escapeHtml(otp)}</span>
+      </div>
+      <p style="font-size:12px;color:#64748B;">Expires in ${expiryMinutes} minutes. If you did not request this reset, please ignore this email.</p>
+    `,
+  });
+  const text = `Hello ${toName || 'User'},\n\nYour password reset OTP is: ${otp}\nExpires in ${expiryMinutes} minutes.`;
+  return sendEmail({ to, toName, subject: 'Password Reset Request — BLA', text, html }, transportOverride);
+}
+
+export async function sendRegistrationConfirmationEmail({ to, toName, otrNumber, courseName, paymentStatus, loginUrl }, transportOverride = null) {
+  const html = renderBlaEmailLayout({
+    heading: 'Registration Confirmed',
+    bodyHtml: `
+      <p style="font-size:14px;">Hello ${escapeHtml(toName || 'Student')},</p>
+      <p style="font-size:14px;">Your registration is confirmed.</p>
+      <p style="font-size:13px;"><strong>OTR Number:</strong> ${escapeHtml(otrNumber)}</p>
+      ${courseName ? `<p style="font-size:13px;"><strong>Program:</strong> ${escapeHtml(courseName)}</p>` : ''}
+      ${paymentStatus ? `<p style="font-size:13px;"><strong>Payment Status:</strong> ${escapeHtml(paymentStatus)}</p>` : ''}
+      ${loginUrl ? `<p style="margin-top:16px;"><a href="${escapeHtml(loginUrl)}" style="background:#2E3192;color:#FFFFFF;padding:10px 18px;border-radius:8px;text-decoration:none;font-size:13px;font-weight:700;">Open Student Portal</a></p>` : ''}
+    `,
+  });
+  const text = `Hello ${toName || 'Student'},\n\nYour BLA registration is confirmed. OTR: ${otrNumber}`;
+  return sendEmail({ to, toName, subject: 'Registration Confirmed — Barrownz Learning Academy', text, html }, transportOverride);
+}
+
+export async function sendAccountCreationEmail({ to, toName, roleName, loginUrl }, transportOverride = null) {
+  const html = renderBlaEmailLayout({
+    heading: 'Your BLA Account Is Ready',
+    bodyHtml: `
+      <p style="font-size:14px;">Hello ${escapeHtml(toName || 'User')},</p>
+      <p style="font-size:14px;">An account has been created for you with role <strong>${escapeHtml(roleName)}</strong>.</p>
+      ${loginUrl ? `<p style="margin-top:16px;"><a href="${escapeHtml(loginUrl)}" style="background:#0071BC;color:#FFFFFF;padding:10px 18px;border-radius:8px;text-decoration:none;font-size:13px;font-weight:700;">Sign In to BLA</a></p>` : ''}
+    `,
+  });
+  const text = `Hello ${toName || 'User'},\n\nYour BLA account (${roleName}) is ready. Sign in at: ${loginUrl || ''}`;
+  return sendEmail({ to, toName, subject: 'Your BLA Account Is Ready', text, html }, transportOverride);
+}
+
+export async function sendCertificateEmail({ to, toName, certificateId, courseName, issueDate, verificationUrl }, transportOverride = null) {
+  const html = renderBlaEmailLayout({
+    heading: 'Certificate Issued',
+    bodyHtml: `
+      <p style="font-size:14px;">Congratulations ${escapeHtml(toName || 'Student')}!</p>
+      <p style="font-size:13px;"><strong>Certificate ID:</strong> ${escapeHtml(certificateId)}</p>
+      <p style="font-size:13px;"><strong>Course:</strong> ${escapeHtml(courseName)}</p>
+      <p style="font-size:13px;"><strong>Issue Date:</strong> ${escapeHtml(issueDate)}</p>
+      ${verificationUrl ? `<p style="margin-top:16px;"><a href="${escapeHtml(verificationUrl)}" style="background:#2E3192;color:#FFFFFF;padding:10px 18px;border-radius:8px;text-decoration:none;font-size:13px;font-weight:700;">Verify Certificate</a></p>` : ''}
+    `,
+  });
+  const text = `Congratulations ${toName || 'Student'}! Certificate ${certificateId} for ${courseName} has been issued.`;
+  return sendEmail({ to, toName, subject: 'Certificate Issued — Barrownz Learning Academy', text, html }, transportOverride);
+}
+
+export async function sendAdminNotificationEmail({ to, eventTitle, details, timestamp, adminUrl }, transportOverride = null) {
+  const html = renderBlaEmailLayout({
+    heading: eventTitle || 'BLA Admin Notification',
+    bodyHtml: `
+      <p style="font-size:14px;">${escapeHtml(details || '')}</p>
+      <p style="font-size:12px;color:#64748B;">Time: ${escapeHtml(timestamp || new Date().toISOString())}</p>
+      ${adminUrl ? `<p style="margin-top:16px;"><a href="${escapeHtml(adminUrl)}" style="background:#2E3192;color:#FFFFFF;padding:10px 18px;border-radius:8px;text-decoration:none;font-size:13px;font-weight:700;">Open Admin Panel</a></p>` : ''}
+    `,
+  });
+  const text = `${eventTitle || 'Admin Notification'}\n${details || ''}\nTime: ${timestamp || new Date().toISOString()}`;
+  return sendEmail({ to, subject: `[BLA Admin] ${eventTitle || 'Notification'}`, text, html }, transportOverride);
 }
 
 export async function sendSMS({ to, message }) {

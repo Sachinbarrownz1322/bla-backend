@@ -25,6 +25,7 @@ import {
 import { authenticate } from '../middleware/auth.js';
 import { authorizeRoles } from '../middleware/rbac.js';
 import { validateBody } from '../middleware/validate.js';
+import { getEmailHealthStatus } from '../utils/messaging.js';
 
 const router = Router();
 
@@ -45,5 +46,8 @@ router.patch('/otr-profiles/:id/mobile-verify', verifyOTRMobile);
 router.patch('/otr-profiles/:id/verify', validateBody(verifyOTRSchema), verifyOTRProfile);
 router.get('/roles', listRoles);
 router.get('/audit-logs', listAuditLogs);
+router.get('/email-health', (_req, res) => {
+  return res.status(200).json({ success: true, email: getEmailHealthStatus() });
+});
 
 export default router;

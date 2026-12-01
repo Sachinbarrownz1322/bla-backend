@@ -12,7 +12,10 @@ export const issueCertificateSchema = z.object({
     .enum(['TRAINING_COMPLETION', 'INTERNSHIP', 'WORKSHOP', 'INDUSTRIAL_VISIT', 'MERIT'])
     .default('TRAINING_COMPLETION'),
   gradeOrScore: z.string().trim().min(1).max(30).default('A'),
-  issueDate: z.string().datetime().optional(),
+  issueDate: z.string().optional(),
+  category: z.string().trim().max(80).optional(),
+  themeConfig: z.record(z.any()).nullable().optional(),
+  templateConfig: z.record(z.any()).nullable().optional(),
 });
 
 export const revokeCertificateSchema = z.object({

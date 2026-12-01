@@ -104,6 +104,9 @@ export async function issueCertificate(req, res, next) {
       certificateType,
       gradeOrScore,
       issueDate,
+      category,
+      themeConfig,
+      templateConfig,
     } = req.body;
 
     const [student, otr, course] = await Promise.all([
@@ -150,6 +153,9 @@ export async function issueCertificate(req, res, next) {
       submission: submissionId || null,
       certificateType,
       gradeOrScore,
+      category: category || 'General Academic',
+      themeConfig: themeConfig || null,
+      templateConfig: templateConfig || null,
       issueDate: issueDate ? new Date(issueDate) : new Date(),
       verificationUrl,
       qrCodeData: verificationUrl,
