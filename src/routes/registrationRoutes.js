@@ -26,7 +26,14 @@ function getRazorpayClient() {
 
 router.post('/create-order', async (req, res, next) => {
   try {
-    const { amountPaid } = req.body;
+    const { amountPaid, mobile } = req.body;
+    const cleanPhone = String(mobile || '').trim();
+    if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide a valid 10-digit Indian mobile number (starting with 6-9).',
+      });
+    }
     const amount = Number(amountPaid);
     if (!Number.isFinite(amount) || amount <= 0) {
       return res.status(400).json({ success: false, message: 'Valid amount is required.' });
@@ -176,7 +183,7 @@ router.post('/', async (req, res, next) => {
       await user.save();
     }
 
-    const websiteOrigin = (process.env.ALLOWED_ORIGINS || 'http://localhost:3000').split(',')[0].trim();
+    const websiteOrigin = (process.env.WEBSITE_URL || (process.env.ALLOWED_ORIGINS || 'http://localhost:3000').split(',')[0]).trim();
     sendRegistrationConfirmationEmail({
       to: cleanEmail,
       toName: fullName,
