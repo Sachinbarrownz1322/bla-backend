@@ -20,6 +20,12 @@ import {
   restoreCmsItem,
   listCmsAuditLogs,
 } from '../controllers/cmsController.js';
+import {
+  listAdminReviews,
+  moderateAdminReview,
+  deleteAdminReview,
+  moderateReviewSchema,
+} from '../controllers/reviewController.js';
 import { authenticate } from '../middleware/auth.js';
 import { authorizeRoles } from '../middleware/rbac.js';
 import { validateBody } from '../middleware/validate.js';
@@ -42,6 +48,11 @@ router.post('/media/upload', validateBody(uploadMediaSchema), uploadMedia);
 router.put('/media/:id/replace', validateBody(uploadMediaSchema), replaceMedia);
 router.patch('/media/:id', validateBody(updateMediaMetaSchema), updateMediaMeta);
 router.delete('/media/:id', deleteMedia);
+
+// Student Reviews Moderation (synced with Testimonials module)
+router.get('/reviews/moderation', listAdminReviews);
+router.patch('/reviews/:id/moderate', validateBody(moderateReviewSchema), moderateAdminReview);
+router.delete('/reviews/:id', deleteAdminReview);
 
 // Generic Module CRUD (hero, cards, gallery-categories, gallery, mous, placements, team, testimonials, announcements, seo)
 router.get('/:module', listCmsItems);

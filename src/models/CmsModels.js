@@ -146,17 +146,33 @@ const CmsTeamMemberSchema = new mongoose.Schema(
   { timestamps: true, collection: "cms_team_members" }
 );
 
-// G. Testimonials
+// G. Testimonials & Campus Reviews
 const CmsTestimonialSchema = new mongoose.Schema(
   {
     studentName: { type: String, required: true, trim: true },
+    email: { type: String, trim: true, lowercase: true, default: "" },
     photo: { type: mongoose.Schema.Types.ObjectId, ref: "MediaAsset", default: null },
     photoUrl: { type: String, default: "", trim: true },
     courseName: { type: String, default: "", trim: true },
+    companyOrCollege: { type: String, default: "", trim: true },
     rating: { type: Number, min: 1, max: 5, default: 5 },
     review: { type: String, required: true, trim: true },
     videoUrl: { type: String, default: "", trim: true },
     reviewDate: { type: Date, default: Date.now },
+    source: {
+      type: String,
+      enum: ["ADMIN_CMS", "WEBSITE_REVIEW"],
+      default: "ADMIN_CMS",
+    },
+    moderationStatus: {
+      type: String,
+      enum: ["PENDING", "APPROVED", "REJECTED"],
+      default: "APPROVED",
+      index: true,
+    },
+    showOnCampusMap: { type: Boolean, default: true },
+    reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    reviewedAt: { type: Date, default: null },
     ...baseCmsFields,
   },
   { timestamps: true, collection: "cms_testimonials" }

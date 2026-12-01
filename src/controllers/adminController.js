@@ -12,6 +12,8 @@ import { Certificate } from '../models/Certificate.js';
 import { AuditLog } from '../models/AuditLog.js';
 import { Attendance } from '../models/Attendance.js';
 import { TestSubmission } from '../models/TestSubmission.js';
+import { Inquiry } from '../models/Inquiry.js';
+import { CmsTestimonial } from '../models/CmsModels.js';
 import { hashPassword } from '../utils/password.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { sendEmail, sendStaffAccountEmail } from '../utils/messaging.js';
@@ -79,6 +81,9 @@ export async function getAdminDashboardStats(req, res, next) {
       activeBatches,
       totalAssessments,
       issuedCertificates,
+      newInquiries,
+      totalInquiries,
+      pendingReviews,
       recentAudits,
     ] = await Promise.all([
       User.countDocuments({ roleName: 'STUDENT', isActive: true }),
@@ -89,6 +94,9 @@ export async function getAdminDashboardStats(req, res, next) {
       Batch.countDocuments({ status: { $in: ['UPCOMING', 'ONGOING'] } }),
       Assessment.countDocuments(),
       Certificate.countDocuments({ isRevoked: false }),
+      Inquiry.countDocuments({ status: 'NEW' }),
+      Inquiry.countDocuments(),
+      CmsTestimonial.countDocuments({ isDeleted: false, moderationStatus: 'PENDING' }),
       AuditLog.find(
         req.user.roleName === 'SUPER_ADMIN'
           ? {}
@@ -110,6 +118,9 @@ export async function getAdminDashboardStats(req, res, next) {
         activeBatches,
         totalAssessments,
         issuedCertificates,
+        newInquiries,
+        totalInquiries,
+        pendingReviews,
       },
       recentAudits,
     });

@@ -3,6 +3,17 @@ import { verifyStudentPublic } from '../controllers/otrController.js';
 import { listPublicCourses } from '../controllers/courseController.js';
 import { verifyCertificatePublic } from '../controllers/certificateController.js';
 import {
+  submitPublicInquiry,
+  createInquirySchema,
+} from '../controllers/inquiryController.js';
+import {
+  getPublicReviews,
+  submitPublicReview,
+  submitPublicReviewSchema,
+} from '../controllers/reviewController.js';
+import { otpRateLimiter, createRateLimiter } from '../middleware/rateLimit.js';
+import { validateBody } from '../middleware/validate.js';
+import {
   getPublicCmsBootstrap,
   getPublicGallery,
   getPublicMous,
@@ -14,9 +25,18 @@ import {
 
 const router = Router();
 
+const reviewRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxAttempts: 5,
+  message: 'Too many review submissions from this IP. Please try again in 15 minutes.',
+});
+
 router.get('/verify-student/:otrNumber', verifyStudentPublic);
 router.get('/verify-certificate/:certificateId', verifyCertificatePublic);
 router.get('/courses', listPublicCourses);
+router.post('/inquiries', otpRateLimiter, validateBody(createInquirySchema), submitPublicInquiry);
+router.get('/reviews', getPublicReviews);
+router.post('/reviews', reviewRateLimiter, validateBody(submitPublicReviewSchema), submitPublicReview);
 
 // Public Published Website CMS Endpoints
 router.get('/cms/bootstrap', getPublicCmsBootstrap);

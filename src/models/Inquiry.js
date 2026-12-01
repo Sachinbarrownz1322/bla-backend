@@ -8,20 +8,28 @@ const InquirySchema = new mongoose.Schema(
       default: "",
       validate: {
         validator: function (v) {
-          if (this.source === "CONTACT_FORM") {
+          if (this.source === "CONTACT_FORM" || this.source === "QUICK_CALLBACK") {
             return Boolean(v && v.trim().length > 0);
           }
           return true;
         },
-        message: "Name is required for contact form inquiries",
+        message: "Name is required for inquiry submissions",
       },
     },
     email: {
       type: String,
-      required: [true, "Email is required"],
       lowercase: true,
       trim: true,
-      match: [/^[^\s@]+@[^\s@]+\.[^\s@]+$/, "Please provide a valid email address"],
+      default: "",
+      validate: {
+        validator: function (v) {
+          if (this.source !== "QUICK_CALLBACK" && (!v || !v.trim())) {
+            return false;
+          }
+          return !v || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+        },
+        message: "Please provide a valid email address",
+      },
     },
     phone: {
       type: String,
@@ -29,10 +37,18 @@ const InquirySchema = new mongoose.Schema(
       default: "",
       validate: {
         validator: function (v) {
+          if ((this.source === "CONTACT_FORM" || this.source === "QUICK_CALLBACK") && (!v || !v.trim())) {
+            return false;
+          }
           return !v || /^(?:\+91|91|0)?[6-9]\d{9}$/.test(v);
         },
         message: "Please provide a valid 10-digit Indian phone number",
       },
+    },
+    course: {
+      type: String,
+      trim: true,
+      default: "",
     },
     subject: {
       type: String,
@@ -47,14 +63,23 @@ const InquirySchema = new mongoose.Schema(
     source: {
       type: String,
       required: true,
-      enum: ["CONTACT_FORM", "NEWSLETTER"],
+      enum: ["CONTACT_FORM", "QUICK_CALLBACK", "NEWSLETTER"],
       default: "CONTACT_FORM",
     },
     status: {
       type: String,
       required: true,
-      enum: ["NEW", "IN_PROGRESS", "RESOLVED", "SPAM"],
+      enum: ["NEW", "IN_PROGRESS", "CONVERTED", "RESOLVED", "SPAM"],
       default: "NEW",
+    },
+    adminNotes: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    followedUpAt: {
+      type: Date,
+      default: null,
     },
     assignedTo: {
       type: mongoose.Schema.Types.ObjectId,

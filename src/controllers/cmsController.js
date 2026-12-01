@@ -311,6 +311,9 @@ export async function updateCmsItem(req, res, next) {
     if (payload.status === 'PUBLISHED' && doc.status !== 'PUBLISHED') {
       payload.publishedAt = new Date();
     }
+    if (req.params.module === 'testimonials' && payload.status) {
+      payload.moderationStatus = payload.status === 'PUBLISHED' ? 'APPROVED' : 'PENDING';
+    }
 
     await syncMediaReferences(cfg, doc._id, payload, doc);
     doc.set(payload);
@@ -348,6 +351,9 @@ export async function togglePublishCmsItem(req, res, next) {
     const nextStatus = req.body.status || (doc.status === 'PUBLISHED' ? 'DRAFT' : 'PUBLISHED');
     doc.status = nextStatus;
     if (nextStatus === 'PUBLISHED') doc.publishedAt = new Date();
+    if (req.params.module === 'testimonials') {
+      doc.moderationStatus = nextStatus === 'PUBLISHED' ? 'APPROVED' : 'PENDING';
+    }
     doc.updatedBy = req.user.id;
     await doc.save();
 
@@ -531,7 +537,13 @@ export async function getPublicTeam(req, res, next) {
 
 export async function getPublicTestimonials(req, res, next) {
   try {
-    const testimonials = await fetchPublishedWithMedia(MODULE_REGISTRY.testimonials);
+    const testimonials = await fetchPublishedWithMedia(MODULE_REGISTRY.testimonials, {
+      $or: [
+        { moderationStatus: 'APPROVED' },
+        { moderationStatus: { $exists: false } },
+        { moderationStatus: null },
+      ],
+    });
     return res.status(200).json({ success: true, testimonials });
   } catch (err) {
     return next(err);

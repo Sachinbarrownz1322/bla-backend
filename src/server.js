@@ -20,6 +20,7 @@ import assessmentRoutes from './routes/assessmentRoutes.js';
 import certificateRoutes from './routes/certificateRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
 import cmsRoutes from './routes/cmsRoutes.js';
+import inquiryRoutes from './routes/inquiryRoutes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -69,6 +70,7 @@ app.use('/api/assessments', assessmentRoutes);
 app.use('/api/certificates', certificateRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/cms', cmsRoutes);
+app.use('/api/inquiries', inquiryRoutes);
 
 // Health Check API
 app.get('/api/health', async (req, res) => {
