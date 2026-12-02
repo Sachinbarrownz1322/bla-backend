@@ -31,9 +31,10 @@ const emailHealth = {
 export function getEmailHealthStatus() {
   const user = (process.env.GMAIL_USER || '').trim();
   const pass = (process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '').trim();
+  const webhookUrl = (process.env.GMAIL_WEBHOOK_URL || '').trim();
   return {
-    provider: 'gmail',
-    configured: Boolean(user && pass),
+    provider: webhookUrl ? 'gmail-https' : 'gmail',
+    configured: Boolean((user && pass) || webhookUrl),
     ...emailHealth,
   };
 }
@@ -116,6 +117,41 @@ export async function sendEmail({ to, toName, subject, text, html }, _transportO
     const err = new Error('Invalid recipient email address.');
     err.statusCode = 400;
     throw err;
+  }
+
+  const webhookUrl = (process.env.GMAIL_WEBHOOK_URL || '').trim();
+  if (!_transportOverride && webhookUrl) {
+    const fromName = (process.env.EMAIL_FROM_NAME || 'Barrownz Learning Academy').trim();
+    const secret = (process.env.GMAIL_WEBHOOK_SECRET || '').trim();
+    try {
+      const res = await fetch(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          secret,
+          to: recipient,
+          toName: toName || '',
+          subject,
+          text: text || '',
+          html: html || '',
+          fromName,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) {
+        throw new Error(data.error || `Webhook HTTP ${res.status}`);
+      }
+      emailHealth.lastSuccessAt = new Date().toISOString();
+      return { delivered: true, provider: 'gmail-https', messageId: null };
+    } catch (err) {
+      console.error('[EMAIL_FAIL]', { provider: 'gmail-https', message: err?.message });
+      emailHealth.lastFailureAt = new Date().toISOString();
+      emailHealth.lastErrorCategory = 'TRANSIENT_ERROR';
+      emailHealth.failedCount += 1;
+      const safeErr = new Error("We couldn't send your verification email right now. Please try again after a few minutes.");
+      safeErr.statusCode = 502;
+      throw safeErr;
+    }
   }
 
   const { fromName, fromAddress, port: primaryPort } = getGmailConfig();
