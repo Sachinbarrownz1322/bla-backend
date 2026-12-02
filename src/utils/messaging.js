@@ -59,21 +59,27 @@ function getGmailConfig() {
   return { user, pass, fromName, fromAddress, port };
 }
 
-function getTransporter() {
-  const { user, pass, port } = getGmailConfig();
+function getTransporter(portOverride = null) {
+  const { user, pass, port: defaultPort } = getGmailConfig();
+  const port = portOverride || defaultPort;
   const key = `${user}:${pass.length}:${port}`;
-  if (!cachedTransporter || cachedKey !== key) {
-    cachedTransporter = nodemailer.createTransport({
+  if (portOverride || !cachedTransporter || cachedKey !== key) {
+    const t = nodemailer.createTransport({
       host: 'smtp.gmail.com',
       port,
       secure: port === 465,
       requireTLS: port !== 465,
+      family: 4,
       auth: { user, pass },
-      connectionTimeout: 10000,
-      greetingTimeout: 10000,
-      socketTimeout: 15000,
+      connectionTimeout: 15000,
+      greetingTimeout: 15000,
+      socketTimeout: 20000,
     });
-    cachedKey = key;
+    if (!portOverride) {
+      cachedTransporter = t;
+      cachedKey = key;
+    }
+    return t;
   }
   return cachedTransporter;
 }
@@ -112,8 +118,8 @@ export async function sendEmail({ to, toName, subject, text, html }, _transportO
     throw err;
   }
 
-  const { fromName, fromAddress } = getGmailConfig();
-  const transporter = _transportOverride || getTransporter();
+  const { fromName, fromAddress, port: primaryPort } = getGmailConfig();
+  let transporter = _transportOverride || getTransporter();
   const mailOptions = {
     from: `"${fromName}" <${fromAddress}>`,
     to: toName ? `"${toName}" <${recipient}>` : recipient,
@@ -132,7 +138,12 @@ export async function sendEmail({ to, toName, subject, text, html }, _transportO
     } catch (err) {
       lastErr = err;
       lastClass = classifySmtpError(err);
+      console.error('[EMAIL_FAIL]', { attempt: attempt + 1, category: lastClass.category, code: err?.code, message: err?.message });
       if (attempt < 2 && lastClass.retryable) {
+        if (!_transportOverride && lastClass.category === 'TRANSIENT_ERROR') {
+          const fallbackPort = primaryPort === 465 ? 587 : 465;
+          transporter = getTransporter(fallbackPort);
+        }
         const delayMs = 150 * Math.pow(2, attempt) + Math.floor(Math.random() * 50);
         await new Promise((r) => setTimeout(r, delayMs));
         continue;

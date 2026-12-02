@@ -159,7 +159,7 @@ export async function listCertificates(req, res, next) {
       .populate('course', 'title code')
       .populate('batch', 'name code')
       .populate('assessment', 'title code')
-      .populate('issuedBy', 'name')
+      .populate('issuedBy', 'name roleName')
       .sort({ issueDate: -1, createdAt: -1 })
       .lean();
 
