@@ -92,7 +92,7 @@ export async function findCertificatesByEmail(email) {
     orClauses.push({ user: { $in: userIds } });
   }
 
-  return Certificate.find({ $or: orClauses })
+  return Certificate.find({ $or: orClauses, isDeleted: { $ne: true } })
     .populate('course', 'title code')
     .select('certificateId certificateType courseTitle course issueDate isRevoked studentName')
     .sort({ issueDate: -1, createdAt: -1 })
@@ -151,6 +151,9 @@ export async function listCertificates(req, res, next) {
     const filter = {};
     if (req.user.roleName === 'STUDENT') {
       filter.user = req.user.id;
+      filter.isDeleted = { $ne: true };
+    } else if (!(req.query.includeDeleted === 'true' && ['ADMIN', 'SUPER_ADMIN'].includes(req.user.roleName))) {
+      filter.isDeleted = { $ne: true };
     }
 
     const certificates = await Certificate.find(filter)
@@ -488,6 +491,140 @@ export async function issueCertificate(req, res, next) {
   }
 }
 
+export async function updateCertificate(req, res, next) {
+  try {
+    const certificate = await Certificate.findOne({ _id: req.params.id, isDeleted: { $ne: true } });
+    if (!certificate) {
+      return res.status(404).json({ success: false, message: 'Certificate not found' });
+    }
+
+    const {
+      studentName,
+      studentEmail,
+      studentCustomId,
+      courseTitle,
+      certificateType,
+      gradeOrScore,
+      duration,
+      trainingStartDate,
+      trainingEndDate,
+      issueDate,
+      studentStream,
+      studentCollege,
+    } = req.body;
+
+    if (studentName !== undefined) certificate.studentName = studentName;
+    if (studentEmail !== undefined) certificate.studentEmail = studentEmail;
+    if (studentCustomId !== undefined) certificate.studentCustomId = studentCustomId;
+    if (courseTitle !== undefined) certificate.courseTitle = courseTitle;
+    if (certificateType !== undefined) certificate.certificateType = certificateType;
+    if (gradeOrScore !== undefined) certificate.gradeOrScore = gradeOrScore;
+    if (duration !== undefined) certificate.duration = duration;
+    if (trainingStartDate !== undefined) {
+      certificate.trainingStartDate = trainingStartDate ? new Date(trainingStartDate) : null;
+    }
+    if (trainingEndDate !== undefined) {
+      certificate.trainingEndDate = trainingEndDate ? new Date(trainingEndDate) : null;
+    }
+    if (issueDate !== undefined && issueDate) {
+      certificate.issueDate = new Date(issueDate);
+    }
+    if (studentStream !== undefined || studentCollege !== undefined) {
+      certificate.templateConfig = {
+        ...(certificate.templateConfig || {}),
+        ...(studentStream !== undefined ? { studentStream } : {}),
+        ...(studentCollege !== undefined ? { studentCollege } : {}),
+      };
+    }
+
+    await certificate.save();
+
+    await logAudit({
+      req,
+      actor: req.user.id,
+      actorEmail: req.user.email,
+      role: req.user.roleName,
+      action: 'CERTIFICATE_UPDATED',
+      targetCollection: 'certificates',
+      targetId: certificate._id,
+      details: { certificateId: certificate.certificateId },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `Certificate ${certificate.certificateId} updated successfully`,
+      certificate,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function softDeleteCertificate(req, res, next) {
+  try {
+    const certificate = await Certificate.findOne({ _id: req.params.id, isDeleted: { $ne: true } });
+    if (!certificate) {
+      return res.status(404).json({ success: false, message: 'Certificate not found' });
+    }
+
+    certificate.isDeleted = true;
+    certificate.deletedAt = new Date();
+    certificate.deletedBy = req.user.id;
+    await certificate.save();
+
+    await logAudit({
+      req,
+      actor: req.user.id,
+      actorEmail: req.user.email,
+      role: req.user.roleName,
+      action: 'CERTIFICATE_SOFT_DELETED',
+      targetCollection: 'certificates',
+      targetId: certificate._id,
+      details: { certificateId: certificate.certificateId },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `Certificate ${certificate.certificateId} disabled from screen (retained in database)`,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function restoreDeletedCertificate(req, res, next) {
+  try {
+    const certificate = await Certificate.findById(req.params.id);
+    if (!certificate) {
+      return res.status(404).json({ success: false, message: 'Certificate not found' });
+    }
+
+    certificate.isDeleted = false;
+    certificate.deletedAt = null;
+    certificate.deletedBy = null;
+    await certificate.save();
+
+    await logAudit({
+      req,
+      actor: req.user.id,
+      actorEmail: req.user.email,
+      role: req.user.roleName,
+      action: 'CERTIFICATE_RESTORED',
+      targetCollection: 'certificates',
+      targetId: certificate._id,
+      details: { certificateId: certificate.certificateId },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `Certificate ${certificate.certificateId} restored`,
+      certificate,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
 export async function revokeCertificate(req, res, next) {
   try {
     const { isRevoked, revocationReason } = req.body;
@@ -540,7 +677,7 @@ export async function verifyCertificatePublic(req, res, next) {
       .populate('otrProfile', 'otrNumber')
       .lean();
 
-    if (!certificate) {
+    if (!certificate || certificate.isDeleted) {
       return res.status(404).json({
         success: false,
         message: 'No certificate found matching this serial number',

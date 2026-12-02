@@ -42,3 +42,20 @@ export const revokeCertificateSchema = z.object({
   isRevoked: z.boolean(),
   revocationReason: z.string().trim().max(300).optional().default(''),
 });
+
+export const updateCertificateSchema = z.object({
+  studentName: z.string().trim().min(2).max(120).optional(),
+  studentEmail: z.string().trim().email().toLowerCase().optional().or(z.literal('')),
+  studentCustomId: z.string().trim().max(60).optional(),
+  courseTitle: z.string().trim().min(2).max(160).optional(),
+  certificateType: z
+    .enum(['TRAINING_COMPLETION', 'INTERNSHIP', 'WORKSHOP', 'INDUSTRIAL_VISIT', 'MERIT'])
+    .optional(),
+  gradeOrScore: z.string().trim().min(1).max(30).optional(),
+  duration: z.string().trim().max(100).optional(),
+  trainingStartDate: z.string().nullable().optional(),
+  trainingEndDate: z.string().nullable().optional(),
+  issueDate: z.string().optional(),
+  studentStream: z.string().trim().max(80).optional(),
+  studentCollege: z.string().trim().max(160).optional(),
+});

@@ -7,6 +7,9 @@ import {
   sendCertificateOtp,
   verifyCertificateOtp,
   issueCertificate,
+  updateCertificate,
+  softDeleteCertificate,
+  restoreDeletedCertificate,
   revokeCertificate,
   retryCertificateNotification,
 } from '../controllers/certificateController.js';
@@ -14,6 +17,7 @@ import {
   sendCertificateOtpSchema,
   verifyCertificateOtpSchema,
   issueCertificateSchema,
+  updateCertificateSchema,
   revokeCertificateSchema,
 } from '../validators/certificateValidators.js';
 import { authenticate } from '../middleware/auth.js';
@@ -48,6 +52,22 @@ router.post(
   authorizeRoles('ADMIN', 'SUPER_ADMIN', 'HR'),
   validateBody(issueCertificateSchema),
   issueCertificate
+);
+router.patch(
+  '/:id',
+  authorizeRoles('ADMIN', 'SUPER_ADMIN', 'HR'),
+  validateBody(updateCertificateSchema),
+  updateCertificate
+);
+router.delete(
+  '/:id',
+  authorizeRoles('ADMIN', 'SUPER_ADMIN', 'HR'),
+  softDeleteCertificate
+);
+router.patch(
+  '/:id/restore',
+  authorizeRoles('ADMIN', 'SUPER_ADMIN'),
+  restoreDeletedCertificate
 );
 router.patch(
   '/:id/revoke',

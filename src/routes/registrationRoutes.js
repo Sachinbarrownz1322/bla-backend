@@ -9,7 +9,7 @@ import { hashPassword } from '../utils/password.js';
 import { generateOTRNumber } from '../utils/otrGenerator.js';
 import { authenticate } from '../middleware/auth.js';
 import { authorizeRoles } from '../middleware/rbac.js';
-import { sendRegistrationConfirmationEmail } from '../utils/messaging.js';
+import { sendRegistrationConfirmationEmail, sendEmail } from '../utils/messaging.js';
 
 const router = Router();
 
@@ -54,6 +54,38 @@ router.post('/create-order', async (req, res, next) => {
       keyId,
     });
   } catch (err) {
+    // If Razorpay payment was verified but registration failed, initiate automatic refund & notify student
+    const paymentId = req.body?.razorpayPaymentId;
+    const studentEmail = String(req.body?.email || '').trim().toLowerCase();
+    const studentName = String(req.body?.fullName || 'Student').trim();
+    if (paymentId) {
+      let refundId = null;
+      try {
+        const { client } = getRazorpayClient();
+        const refund = await client.payments.refund(paymentId, {
+          notes: { reason: 'Training registration failed after payment' },
+        });
+        refundId = refund?.id || 'INITIATED';
+      } catch (refundErr) {
+        console.error('[AUTO_REFUND_FAILED]', paymentId, refundErr?.message);
+      }
+
+      if (studentEmail) {
+        sendEmail({
+          to: studentEmail,
+          toName: studentName,
+          subject: 'BLA Registration Not Completed — Payment Refund Initiated',
+          html: `<p>Dear ${studentName},</p><p>Your training registration could <strong>not be completed (Status: NOT REGISTERED)</strong> due to a temporary server error.</p><p><strong>Payment ID:</strong> ${paymentId}<br/><strong>Refund Status:</strong> ${refundId ? `Initiated (Ref: ${refundId})` : 'Will be refunded automatically / by support'}</p><p>Your paid amount will be credited back to your original payment method. Please try registering again after a few minutes, or contact Barrownz Learning Academy support (+91 9076760009) if you need help.</p>`,
+        }).catch(() => {});
+      }
+
+      return res.status(err?.statusCode || 500).json({
+        success: false,
+        message: `Registration could not be completed (NOT REGISTERED). ${
+          refundId ? `Automatic refund initiated (Ref: ${refundId}).` : 'Please contact support with your Payment ID for refund.'
+        } Please try again after a few minutes.`,
+      });
+    }
     return next(err);
   }
 });
@@ -203,6 +235,38 @@ router.post('/', async (req, res, next) => {
       registration,
     });
   } catch (err) {
+    // If Razorpay payment was verified but registration failed, initiate automatic refund & notify student
+    const paymentId = req.body?.razorpayPaymentId;
+    const studentEmail = String(req.body?.email || '').trim().toLowerCase();
+    const studentName = String(req.body?.fullName || 'Student').trim();
+    if (paymentId) {
+      let refundId = null;
+      try {
+        const { client } = getRazorpayClient();
+        const refund = await client.payments.refund(paymentId, {
+          notes: { reason: 'Training registration failed after payment' },
+        });
+        refundId = refund?.id || 'INITIATED';
+      } catch (refundErr) {
+        console.error('[AUTO_REFUND_FAILED]', paymentId, refundErr?.message);
+      }
+
+      if (studentEmail) {
+        sendEmail({
+          to: studentEmail,
+          toName: studentName,
+          subject: 'BLA Registration Not Completed — Payment Refund Initiated',
+          html: `<p>Dear ${studentName},</p><p>Your training registration could <strong>not be completed (Status: NOT REGISTERED)</strong> due to a temporary server error.</p><p><strong>Payment ID:</strong> ${paymentId}<br/><strong>Refund Status:</strong> ${refundId ? `Initiated (Ref: ${refundId})` : 'Will be refunded automatically / by support'}</p><p>Your paid amount will be credited back to your original payment method. Please try registering again after a few minutes, or contact Barrownz Learning Academy support (+91 9076760009) if you need help.</p>`,
+        }).catch(() => {});
+      }
+
+      return res.status(err?.statusCode || 500).json({
+        success: false,
+        message: `Registration could not be completed (NOT REGISTERED). ${
+          refundId ? `Automatic refund initiated (Ref: ${refundId}).` : 'Please contact support with your Payment ID for refund.'
+        } Please try again after a few minutes.`,
+      });
+    }
     return next(err);
   }
 });
@@ -216,6 +280,38 @@ router.get('/', authenticate, authorizeRoles('ADMIN', 'SUPER_ADMIN'), async (_re
       registrations,
     });
   } catch (err) {
+    // If Razorpay payment was verified but registration failed, initiate automatic refund & notify student
+    const paymentId = req.body?.razorpayPaymentId;
+    const studentEmail = String(req.body?.email || '').trim().toLowerCase();
+    const studentName = String(req.body?.fullName || 'Student').trim();
+    if (paymentId) {
+      let refundId = null;
+      try {
+        const { client } = getRazorpayClient();
+        const refund = await client.payments.refund(paymentId, {
+          notes: { reason: 'Training registration failed after payment' },
+        });
+        refundId = refund?.id || 'INITIATED';
+      } catch (refundErr) {
+        console.error('[AUTO_REFUND_FAILED]', paymentId, refundErr?.message);
+      }
+
+      if (studentEmail) {
+        sendEmail({
+          to: studentEmail,
+          toName: studentName,
+          subject: 'BLA Registration Not Completed — Payment Refund Initiated',
+          html: `<p>Dear ${studentName},</p><p>Your training registration could <strong>not be completed (Status: NOT REGISTERED)</strong> due to a temporary server error.</p><p><strong>Payment ID:</strong> ${paymentId}<br/><strong>Refund Status:</strong> ${refundId ? `Initiated (Ref: ${refundId})` : 'Will be refunded automatically / by support'}</p><p>Your paid amount will be credited back to your original payment method. Please try registering again after a few minutes, or contact Barrownz Learning Academy support (+91 9076760009) if you need help.</p>`,
+        }).catch(() => {});
+      }
+
+      return res.status(err?.statusCode || 500).json({
+        success: false,
+        message: `Registration could not be completed (NOT REGISTERED). ${
+          refundId ? `Automatic refund initiated (Ref: ${refundId}).` : 'Please contact support with your Payment ID for refund.'
+        } Please try again after a few minutes.`,
+      });
+    }
     return next(err);
   }
 });
