@@ -14,6 +14,17 @@ const CertificateSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
+    studentEmail: {
+      type: String,
+      trim: true,
+      lowercase: true,
+      default: "",
+    },
+    studentCustomId: {
+      type: String,
+      trim: true,
+      default: "",
+    },
     user: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
@@ -27,7 +38,12 @@ const CertificateSchema = new mongoose.Schema(
     course: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Course",
-      required: true,
+      default: null,
+    },
+    courseTitle: {
+      type: String,
+      trim: true,
+      default: "",
     },
     batch: {
       type: mongoose.Schema.Types.ObjectId,
@@ -52,6 +68,37 @@ const CertificateSchema = new mongoose.Schema(
     issueDate: {
       type: Date,
       default: Date.now,
+    },
+    trainingStartDate: {
+      type: Date,
+      default: null,
+    },
+    trainingEndDate: {
+      type: Date,
+      default: null,
+    },
+    duration: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    notificationStatus: {
+      type: String,
+      enum: ["PENDING", "SENT", "FAILED"],
+      default: "PENDING",
+    },
+    notificationError: {
+      type: String,
+      default: "",
+    },
+    emailStatus: {
+      type: String,
+      enum: ["PENDING", "SENT", "FAILED", "SKIPPED"],
+      default: "PENDING",
+    },
+    emailError: {
+      type: String,
+      default: "",
     },
     gradeOrScore: {
       type: String,

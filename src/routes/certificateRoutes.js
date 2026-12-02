@@ -2,10 +2,17 @@ import { Router } from 'express';
 import {
   listResults,
   listCertificates,
+  searchStudentsForCertificate,
+  getCertificateHistoryByEmail,
+  sendCertificateOtp,
+  verifyCertificateOtp,
   issueCertificate,
   revokeCertificate,
+  retryCertificateNotification,
 } from '../controllers/certificateController.js';
 import {
+  sendCertificateOtpSchema,
+  verifyCertificateOtpSchema,
   issueCertificateSchema,
   revokeCertificateSchema,
 } from '../validators/certificateValidators.js';
@@ -21,10 +28,24 @@ router.use(authenticate);
 router.get('/results', listResults);
 
 // Certificates
-router.get('/', authorizeRoles('ADMIN', 'SUPER_ADMIN', 'STUDENT'), listCertificates);
+router.get('/students', authorizeRoles('ADMIN', 'SUPER_ADMIN', 'HR'), searchStudentsForCertificate);
+router.get('/history-by-email', authorizeRoles('ADMIN', 'SUPER_ADMIN', 'HR'), getCertificateHistoryByEmail);
+router.post(
+  '/send-otp',
+  authorizeRoles('ADMIN', 'SUPER_ADMIN', 'HR'),
+  validateBody(sendCertificateOtpSchema),
+  sendCertificateOtp
+);
+router.post(
+  '/verify-otp',
+  authorizeRoles('ADMIN', 'SUPER_ADMIN', 'HR'),
+  validateBody(verifyCertificateOtpSchema),
+  verifyCertificateOtp
+);
+router.get('/', authorizeRoles('ADMIN', 'SUPER_ADMIN', 'HR', 'STUDENT'), listCertificates);
 router.post(
   '/',
-  authorizeRoles('ADMIN', 'SUPER_ADMIN'),
+  authorizeRoles('ADMIN', 'SUPER_ADMIN', 'HR'),
   validateBody(issueCertificateSchema),
   issueCertificate
 );
@@ -33,6 +54,11 @@ router.patch(
   authorizeRoles('ADMIN', 'SUPER_ADMIN'),
   validateBody(revokeCertificateSchema),
   revokeCertificate
+);
+router.post(
+  '/:id/retry-notification',
+  authorizeRoles('ADMIN', 'SUPER_ADMIN', 'HR'),
+  retryCertificateNotification
 );
 
 export default router;

@@ -26,6 +26,7 @@ const MediaAssetSchema = new mongoose.Schema(
     },
     storageKey: { type: String, required: true, trim: true },
     url: { type: String, required: true, trim: true },
+    fileData: { type: Buffer, default: null, select: false },
     altText: { type: String, default: "", trim: true },
     folder: { type: String, default: "cms", trim: true },
     usedIn: { type: [MediaUsageSchema], default: [] },

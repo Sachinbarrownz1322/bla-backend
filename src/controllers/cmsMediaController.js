@@ -60,10 +60,14 @@ export async function uploadMedia(req, res, next) {
       storageDriver: stored.storageDriver,
       storageKey: stored.storageKey,
       url: stored.url,
+      fileData: buffer,
       altText: altText || originalName,
       folder,
       uploadedBy: req.user.id,
     });
+
+    const responseAsset = asset.toObject();
+    delete responseAsset.fileData;
 
     await logAudit({
       req,
@@ -79,7 +83,7 @@ export async function uploadMedia(req, res, next) {
     return res.status(201).json({
       success: true,
       message: 'Media uploaded successfully',
-      asset,
+      asset: responseAsset,
     });
   } catch (err) {
     return next(err);
@@ -104,8 +108,12 @@ export async function replaceMedia(req, res, next) {
     asset.sizeBytes = stored.sizeBytes;
     asset.storageKey = stored.storageKey;
     asset.url = stored.url;
+    asset.fileData = buffer;
     if (altText !== undefined) asset.altText = altText;
     await asset.save();
+
+    const responseAsset = asset.toObject();
+    delete responseAsset.fileData;
 
     await removeFromStorage(oldKey);
 
@@ -123,7 +131,7 @@ export async function replaceMedia(req, res, next) {
     return res.status(200).json({
       success: true,
       message: 'Media replaced successfully',
-      asset,
+      asset: responseAsset,
     });
   } catch (err) {
     return next(err);

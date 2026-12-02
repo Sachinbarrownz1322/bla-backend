@@ -56,12 +56,11 @@ export async function saveToStorage({ buffer, safeExt, folder = 'cms' }) {
   await fs.mkdir(path.dirname(fullPath), { recursive: true });
   await fs.writeFile(fullPath, buffer);
 
-  const apiBase = (process.env.PUBLIC_BACKEND_URL || `http://localhost:${process.env.PORT || 5000}`).replace(/\/$/, '');
   return {
     storageDriver: 'local',
     filename,
     storageKey: relativeKey,
-    url: `${apiBase}/uploads/${relativeKey}`,
+    url: `/uploads/${relativeKey}`,
     sizeBytes: buffer.length,
   };
 }

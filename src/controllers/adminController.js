@@ -23,12 +23,14 @@ export const createStaffSchema = z.object({
   email: z.string().trim().email().toLowerCase(),
   phone: z.string().trim().regex(/^(?:\+91|91|0)?[6-9]\d{9}$/, 'Valid 10-digit Indian phone required'),
   password: z.string().min(8).max(128),
-  roleName: z.enum(['ADMIN', 'TRAINER']),
+  roleName: z.enum(['ADMIN', 'HR', 'TRAINER']),
+  employeeId: z.string().trim().max(60).optional().default(''),
+  department: z.string().trim().max(120).optional().default(''),
 });
 
 export const sendStaffOtpSchema = z.object({
   email: z.string().trim().email('Valid email address required').toLowerCase(),
-  roleName: z.enum(['ADMIN', 'TRAINER']).optional().default('TRAINER'),
+  roleName: z.enum(['ADMIN', 'HR', 'TRAINER']).optional().default('TRAINER'),
 });
 
 export const verifyStaffOtpSchema = z.object({
@@ -57,7 +59,9 @@ export const updateUserSchema = z.object({
     .trim()
     .regex(/^(?:\+91|91|0)?[6-9]\d{9}$/, 'Valid 10-digit Indian phone required')
     .optional(),
-  roleName: z.enum(['STUDENT', 'TRAINER', 'ADMIN']).optional(),
+  roleName: z.enum(['STUDENT', 'TRAINER', 'HR', 'ADMIN']).optional(),
+  employeeId: z.string().trim().max(60).optional(),
+  department: z.string().trim().max(120).optional(),
   isActive: z.boolean().optional(),
 });
 
@@ -133,7 +137,7 @@ export async function listUsers(req, res, next) {
   try {
     const filter = {};
     if (req.user.roleName !== 'SUPER_ADMIN') {
-      filter.roleName = { $in: ['ADMIN', 'TRAINER', 'STUDENT'] };
+      filter.roleName = { $in: ['ADMIN', 'HR', 'TRAINER', 'STUDENT'] };
     }
     if (req.query.roleName) {
       const requested = String(req.query.roleName).toUpperCase();
@@ -283,7 +287,7 @@ export async function verifyStaffOtp(req, res, next) {
 
 export async function createStaffUser(req, res, next) {
   try {
-    const { name, email, phone, password, roleName } = req.body;
+    const { name, email, phone, password, roleName, employeeId, department } = req.body;
 
     // Only SUPER_ADMIN can create ADMIN accounts; both SUPER_ADMIN and ADMIN can create TRAINER
     if (roleName === 'ADMIN') {
@@ -320,7 +324,22 @@ export async function createStaffUser(req, res, next) {
       });
     }
 
-    const roleDoc = await Role.findOne({ name: roleName, isActive: true });
+    let roleDoc = await Role.findOne({ name: roleName, isActive: true });
+    if (!roleDoc && roleName === 'HR') {
+      roleDoc = await Role.findOneAndUpdate(
+        { name: 'HR' },
+        {
+          $setOnInsert: {
+            name: 'HR',
+            displayName: 'Human Resources',
+            description: 'HR staff for certificate management',
+            permissions: ['certificates:issue', 'certificates:read', 'certificates:revoke'],
+            isActive: true,
+          },
+        },
+        { upsert: true, new: true }
+      );
+    }
     if (!roleDoc) {
       return res.status(400).json({ success: false, message: `Role ${roleName} not found` });
     }
@@ -341,6 +360,8 @@ export async function createStaffUser(req, res, next) {
       passwordHash: await hashPassword(password),
       role: roleDoc._id,
       roleName,
+      employeeId: employeeId || '',
+      department: department || '',
       isActive: true,
       isEmailVerified: true,
     });
@@ -374,6 +395,8 @@ export async function createStaffUser(req, res, next) {
         email: user.email,
         phone: user.phone,
         roleName: user.roleName,
+        employeeId: user.employeeId,
+        department: user.department,
         isActive: user.isActive,
       },
     });
@@ -396,9 +419,11 @@ export async function updateUser(req, res, next) {
       });
     }
 
-    const { name, phone, roleName, isActive } = req.body;
+    const { name, phone, roleName, employeeId, department, isActive } = req.body;
     if (name !== undefined) target.name = name;
     if (phone !== undefined) target.phone = phone;
+    if (employeeId !== undefined) target.employeeId = employeeId;
+    if (department !== undefined) target.department = department;
     if (isActive !== undefined && String(target._id) !== String(req.user.id)) {
       target.isActive = isActive;
     }

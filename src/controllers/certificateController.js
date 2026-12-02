@@ -1,12 +1,16 @@
+import crypto from 'crypto';
 import { Certificate } from '../models/Certificate.js';
+import { VerificationOTP } from '../models/VerificationOTP.js';
 import { TestSubmission } from '../models/TestSubmission.js';
 import { Assessment } from '../models/Assessment.js';
 import { Batch } from '../models/Batch.js';
 import { Course } from '../models/Course.js';
 import { User } from '../models/User.js';
 import { OTRProfile } from '../models/OTRProfile.js';
+import { Notification } from '../models/Notification.js';
 import { generateCertificateId } from '../utils/certificateGenerator.js';
 import { logAudit } from '../utils/auditLogger.js';
+import { sendEmail, getEmailHealthStatus } from '../utils/messaging.js';
 
 export async function listResults(req, res, next) {
   try {
@@ -66,6 +70,78 @@ export async function listResults(req, res, next) {
 
     return res.status(200).json({ success: true, results });
   } catch (err) {
+    if (err?.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: 'A certificate with this Certificate ID already exists.',
+      });
+    }
+    return next(err);
+  }
+}
+
+export async function findCertificatesByEmail(email) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) return [];
+
+  const matchedUsers = await User.find({ email: cleanEmail }).select('_id').lean();
+  const userIds = matchedUsers.map((u) => u._id);
+
+  const orClauses = [{ studentEmail: cleanEmail }];
+  if (userIds.length > 0) {
+    orClauses.push({ user: { $in: userIds } });
+  }
+
+  return Certificate.find({ $or: orClauses })
+    .populate('course', 'title code')
+    .select('certificateId certificateType courseTitle course issueDate isRevoked studentName')
+    .sort({ issueDate: -1, createdAt: -1 })
+    .lean();
+}
+
+export async function getCertificateHistoryByEmail(req, res, next) {
+  try {
+    const email = String(req.query.email || '').trim().toLowerCase();
+    if (!email) {
+      return res.status(400).json({ success: false, message: 'Email query parameter is required' });
+    }
+    const certificates = await findCertificatesByEmail(email);
+    return res.status(200).json({
+      success: true,
+      email,
+      count: certificates.length,
+      nextNumber: certificates.length + 1,
+      certificates,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function searchStudentsForCertificate(req, res, next) {
+  try {
+    const q = String(req.query.q || '').trim();
+    const filter = { roleName: 'STUDENT', isActive: true };
+    if (q) {
+      const regex = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      filter.$or = [{ name: regex }, { email: regex }, { phone: regex }];
+    }
+
+    const students = await User.find(filter)
+      .select('name email phone otrProfile')
+      .populate('otrProfile', 'otrNumber fullName')
+      .sort({ name: 1 })
+      .limit(50)
+      .lean();
+
+    return res.status(200).json({ success: true, students });
+  } catch (err) {
+    if (err?.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: 'A certificate with this Certificate ID already exists.',
+      });
+    }
     return next(err);
   }
 }
@@ -89,6 +165,109 @@ export async function listCertificates(req, res, next) {
 
     return res.status(200).json({ success: true, certificates });
   } catch (err) {
+    if (err?.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: 'A certificate with this Certificate ID already exists.',
+      });
+    }
+    return next(err);
+  }
+}
+
+function hashCertOtp(email, otp) {
+  const secret = process.env.JWT_SECRET || 'bla-otp-hmac-fallback';
+  return crypto.createHmac('sha256', secret).update(`CERT_OTP:${email}:${otp}`).digest('hex');
+}
+
+export async function sendCertificateOtp(req, res, next) {
+  try {
+    const { email, studentName } = req.body;
+    const existingOtp = await VerificationOTP.findOne({ channel: 'EMAIL', target: email }).lean();
+    if (existingOtp?.lastSentAt && Date.now() - new Date(existingOtp.lastSentAt).getTime() < 30 * 1000) {
+      return res.status(429).json({
+        success: false,
+        message: 'Please wait 30 seconds before requesting another OTP.',
+      });
+    }
+
+    const otp = String(crypto.randomInt(100000, 1000000));
+    const otpHash = hashCertOtp(email, otp);
+
+    await VerificationOTP.findOneAndUpdate(
+      { channel: 'EMAIL', target: email },
+      {
+        $set: {
+          otpHash,
+          expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+          lastSentAt: new Date(),
+          attempts: 0,
+          verified: false,
+          consumed: false,
+          consumedAt: null,
+        },
+      },
+      { upsert: true, new: true }
+    );
+
+    try {
+      await sendEmail({
+        to: email,
+        subject: 'BLA Certificate Generation OTP',
+        html: `<p>Dear ${studentName || 'Student'},</p><p>Your 6-digit OTP to authorize your BLA certificate generation is: <strong style="font-size:18px">${otp}</strong></p><p>This OTP is valid for 10 minutes.</p>`,
+      });
+    } catch (smtpErr) {
+      return res.status(502).json({
+        success: false,
+        message: smtpErr?.message || 'Failed to send OTP email via Gmail SMTP.',
+      });
+    }
+
+    return res.status(200).json({ success: true, message: `OTP sent to ${email}` });
+  } catch (err) {
+    if (err?.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: 'A certificate with this Certificate ID already exists.',
+      });
+    }
+    return next(err);
+  }
+}
+
+export async function verifyCertificateOtp(req, res, next) {
+  try {
+    const { email, otp } = req.body;
+    const record = await VerificationOTP.findOne({
+      channel: 'EMAIL',
+      target: email,
+      consumed: false,
+      expiresAt: { $gt: new Date() },
+    });
+
+    if (!record) {
+      return res.status(400).json({ success: false, message: 'Invalid or expired OTP' });
+    }
+    if (record.attempts >= 5) {
+      return res.status(429).json({ success: false, message: 'Too many invalid OTP attempts. Please request a new OTP.' });
+    }
+    if (record.otpHash !== hashCertOtp(email, otp)) {
+      record.attempts += 1;
+      await record.save();
+      return res.status(400).json({ success: false, message: 'Invalid or expired OTP' });
+    }
+
+    record.verified = true;
+    record.verifiedAt = new Date();
+    await record.save();
+    return res.status(200).json({ success: true, verified: true, message: 'Student OTP verified successfully' });
+  } catch (err) {
+    if (err?.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: 'A certificate with this Certificate ID already exists.',
+      });
+    }
     return next(err);
   }
 }
@@ -96,58 +275,126 @@ export async function listCertificates(req, res, next) {
 export async function issueCertificate(req, res, next) {
   try {
     const {
+      certificateId: manualCertificateId,
       studentId,
+      studentName: manualStudentName,
+      studentEmail: manualStudentEmail,
+      studentCustomId,
       courseId,
+      courseTitle: manualCourseTitle,
+      otp,
       batchId,
       assessmentId,
       submissionId,
       certificateType,
       gradeOrScore,
       issueDate,
+      trainingStartDate,
+      trainingEndDate,
+      duration,
       category,
       themeConfig,
       templateConfig,
+      allowAdditional,
     } = req.body;
 
-    const [student, otr, course] = await Promise.all([
-      User.findById(studentId).lean(),
-      OTRProfile.findOne({ user: studentId }).lean(),
-      Course.findById(courseId).lean(),
+    const [studentById, otrById, course] = await Promise.all([
+      studentId ? User.findById(studentId).lean() : Promise.resolve(null),
+      studentId ? OTRProfile.findOne({ user: studentId }).lean() : Promise.resolve(null),
+      courseId ? Course.findById(courseId).lean() : Promise.resolve(null),
     ]);
 
-    if (!student) {
-      return res.status(404).json({ success: false, message: 'Student user not found' });
-    }
-    if (!course) {
-      return res.status(404).json({ success: false, message: 'Course not found' });
+    let student = studentById;
+    let otr = otrById;
+    if (!student && manualStudentEmail) {
+      student = await User.findOne({ email: manualStudentEmail.toLowerCase(), roleName: 'STUDENT' }).lean();
+      if (student) {
+        otr = await OTRProfile.findOne({ user: student._id }).lean();
+      }
     }
 
-    const duplicateQuery = {
-      user: student._id,
-      course: course._id,
-      certificateType,
-      isRevoked: false,
-    };
-    if (assessmentId) duplicateQuery.assessment = assessmentId;
+    const resolvedName = otr?.fullName || student?.name || manualStudentName;
+    const resolvedEmail = student?.email || manualStudentEmail || '';
+    const resolvedCourseTitle = course?.title || manualCourseTitle;
 
-    const existing = await Certificate.findOne(duplicateQuery).lean();
-    if (existing) {
-      return res.status(409).json({
-        success: false,
-        message: `Active certificate (${existing.certificateId}) already issued for this student/course`,
+    if (!resolvedName) {
+      return res.status(400).json({ success: false, message: 'Student name or valid studentId is required' });
+    }
+    if (!resolvedCourseTitle) {
+      return res.status(400).json({ success: false, message: 'Course title or valid courseId is required' });
+    }
+
+    if (otp) {
+      if (!resolvedEmail) {
+        return res.status(400).json({ success: false, message: 'Student email is required for OTP verification' });
+      }
+      const otpRecord = await VerificationOTP.findOne({
+        channel: 'EMAIL',
+        target: resolvedEmail.toLowerCase(),
+        consumed: false,
+        expiresAt: { $gt: new Date() },
       });
+      if (!otpRecord || otpRecord.otpHash !== hashCertOtp(resolvedEmail.toLowerCase(), otp)) {
+        return res.status(400).json({ success: false, message: 'Invalid or expired student OTP' });
+      }
+      otpRecord.verified = true;
+      otpRecord.consumed = true;
+      otpRecord.consumedAt = new Date();
+      await otpRecord.save();
     }
 
-    const certificateId = await generateCertificateId();
+    if (student && course && !allowAdditional) {
+      const duplicateQuery = {
+        user: student._id,
+        course: course._id,
+        certificateType,
+        isRevoked: false,
+      };
+      if (assessmentId) duplicateQuery.assessment = assessmentId;
+
+      const existing = await Certificate.findOne(duplicateQuery).lean();
+      if (existing) {
+        return res.status(409).json({
+          success: false,
+          message: `Active certificate (${existing.certificateId}) already issued for this student/course`,
+        });
+      }
+    }
+
+    const previousCerts = resolvedEmail ? await findCertificatesByEmail(resolvedEmail) : [];
+    const certificateNumber = previousCerts.length + 1;
+
+    let certificateId;
+    if (manualCertificateId && manualCertificateId.trim()) {
+      certificateId = manualCertificateId.trim().toUpperCase();
+      if (!/^[A-Z0-9_-]{3,60}$/.test(certificateId)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Certificate ID must be 3-60 characters (letters, numbers, hyphens, or underscores only).',
+        });
+      }
+      const idTaken = await Certificate.findOne({ certificateId }).lean();
+      if (idTaken) {
+        return res.status(409).json({
+          success: false,
+          message: `Certificate ID "${certificateId}" already exists. Please use a unique ID.`,
+        });
+      }
+    } else {
+      certificateId = await generateCertificateId();
+    }
     const websiteOrigin = (process.env.ALLOWED_ORIGINS || 'http://localhost:3000').split(',')[0].trim();
     const verificationUrl = `${websiteOrigin}/Home/VerifyCertificate?id=${encodeURIComponent(certificateId)}`;
 
     const certificate = await Certificate.create({
       certificateId,
-      studentName: otr?.fullName || student.name,
-      user: student._id,
+      studentName: resolvedName,
+      studentEmail: resolvedEmail,
+      studentCustomId: studentCustomId || otr?.otrNumber || '',
+      user: student?._id || null,
       otrProfile: otr?._id || null,
-      course: course._id,
+      course: course?._id || null,
+      courseTitle: resolvedCourseTitle,
       batch: batchId || null,
       assessment: assessmentId || null,
       submission: submissionId || null,
@@ -157,10 +404,55 @@ export async function issueCertificate(req, res, next) {
       themeConfig: themeConfig || null,
       templateConfig: templateConfig || null,
       issueDate: issueDate ? new Date(issueDate) : new Date(),
+      trainingStartDate: trainingStartDate ? new Date(trainingStartDate) : null,
+      trainingEndDate: trainingEndDate ? new Date(trainingEndDate) : null,
+      duration: duration || '',
       verificationUrl,
       qrCodeData: verificationUrl,
       issuedBy: req.user.id,
     });
+
+    // In-app notification (only when linked to a registered student user)
+    if (student?._id) {
+      try {
+        await Notification.create({
+          recipient: student._id,
+          targetRole: 'STUDENT',
+          title: 'Certificate Issued',
+          message: `Your ${certificateType.replace(/_/g, ' ')} certificate (${certificateId}) for ${resolvedCourseTitle} has been issued.`,
+          type: 'CERTIFICATE',
+          link: '/student/certificates',
+        });
+        certificate.notificationStatus = 'SENT';
+        certificate.notificationError = '';
+      } catch (notifErr) {
+        certificate.notificationStatus = 'FAILED';
+        certificate.notificationError = notifErr?.message || 'Failed to create in-app notification';
+      }
+    } else {
+      certificate.notificationStatus = 'SENT';
+    }
+
+    // Email notification (if configured)
+    const emailHealth = getEmailHealthStatus();
+    if (emailHealth?.configured && resolvedEmail) {
+      try {
+        await sendEmail({
+          to: resolvedEmail,
+          subject: `BLA Certificate Issued (#${certificateNumber}) - ${certificateId}`,
+          html: `<p>Dear ${certificate.studentName},</p><p>This is to confirm that your <strong>Certificate #${certificateNumber}</strong> (<strong>${certificateType.replace(/_/g, ' ')}</strong>) has been officially issued by Barrownz Learning Academy.</p><p><strong>Certificate ID:</strong> ${certificateId}<br/><strong>Certificate Type:</strong> ${certificateType.replace(/_/g, ' ')}<br/><strong>Course:</strong> ${resolvedCourseTitle}<br/><strong>Total Certificates Issued to This Email:</strong> ${certificateNumber}</p><p>Please contact Barrownz Learning Academy HR / Administration to collect your certificate.</p><p>Thank you,<br/>Barrownz Learning Academy</p>`,
+        });
+        certificate.emailStatus = 'SENT';
+        certificate.emailError = '';
+      } catch (emailErr) {
+        certificate.emailStatus = 'FAILED';
+        certificate.emailError = emailErr?.message || 'Failed to send certificate email';
+      }
+    } else {
+      certificate.emailStatus = 'SKIPPED';
+      certificate.emailError = emailHealth?.configured ? 'Student email missing' : 'Email service not configured';
+    }
+    await certificate.save();
 
     await logAudit({
       req,
@@ -172,18 +464,26 @@ export async function issueCertificate(req, res, next) {
       targetId: certificate._id,
       details: {
         certificateId,
-        studentEmail: student.email,
-        courseCode: course.code,
+        studentEmail: resolvedEmail,
+        courseCode: course?.code || 'MANUAL',
         certificateType,
       },
     });
 
     return res.status(201).json({
       success: true,
-      message: `Certificate ${certificateId} issued successfully`,
+      message: `Certificate ${certificateId} issued successfully (Certificate #${certificateNumber} for ${resolvedEmail || certificate.studentName})`,
       certificate,
+      certificateNumber,
+      totalForEmail: certificateNumber,
     });
   } catch (err) {
+    if (err?.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: 'A certificate with this Certificate ID already exists.',
+      });
+    }
     return next(err);
   }
 }
@@ -217,6 +517,12 @@ export async function revokeCertificate(req, res, next) {
       certificate,
     });
   } catch (err) {
+    if (err?.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: 'A certificate with this Certificate ID already exists.',
+      });
+    }
     return next(err);
   }
 }
@@ -248,17 +554,90 @@ export async function verifyCertificatePublic(req, res, next) {
         certificateId: certificate.certificateId,
         studentName: certificate.studentName,
         otrNumber: certificate.otrProfile?.otrNumber || null,
-        courseTitle: certificate.course?.title || 'N/A',
+        courseTitle: certificate.course?.title || certificate.courseTitle || 'N/A',
         courseCode: certificate.course?.code || '',
         batchName: certificate.batch?.name || null,
         certificateType: certificate.certificateType,
         gradeOrScore: certificate.gradeOrScore,
+        duration: certificate.duration || certificate.course?.duration || '',
+        trainingStartDate: certificate.trainingStartDate || null,
+        trainingEndDate: certificate.trainingEndDate || null,
+        studentStream: certificate.templateConfig?.studentStream || '',
+        studentCollege: certificate.templateConfig?.studentCollege || '',
+        themeConfig: certificate.themeConfig || null,
+        templateConfig: certificate.templateConfig || null,
         issueDate: certificate.issueDate,
         isRevoked: certificate.isRevoked,
         revocationReason: certificate.isRevoked ? certificate.revocationReason : '',
       },
     });
   } catch (err) {
+    if (err?.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: 'A certificate with this Certificate ID already exists.',
+      });
+    }
+    return next(err);
+  }
+}
+
+export async function retryCertificateNotification(req, res, next) {
+  try {
+    const certificate = await Certificate.findById(req.params.id)
+      .populate('user', 'name email')
+      .populate('course', 'title');
+    if (!certificate) {
+      return res.status(404).json({ success: false, message: 'Certificate not found' });
+    }
+
+    if (certificate.user && certificate.notificationStatus !== 'SENT') {
+      try {
+        await Notification.create({
+          recipient: certificate.user._id,
+          targetRole: 'STUDENT',
+          title: 'Certificate Issued',
+          message: `Your ${certificate.certificateType.replace(/_/g, ' ')} certificate (${certificate.certificateId}) for ${certificate.course?.title || 'your course'} has been issued.`,
+          type: 'CERTIFICATE',
+          link: '/student/certificates',
+        });
+        certificate.notificationStatus = 'SENT';
+        certificate.notificationError = '';
+      } catch (notifErr) {
+        certificate.notificationStatus = 'FAILED';
+        certificate.notificationError = notifErr?.message || 'Failed to create in-app notification';
+      }
+    }
+
+    const emailHealth = getEmailHealthStatus();
+    if (emailHealth?.configured && certificate.user?.email && certificate.emailStatus !== 'SENT') {
+      try {
+        await sendEmail({
+          to: certificate.user.email,
+          subject: `BLA Certificate Issued - ${certificate.certificateId}`,
+          html: `<p>Dear ${certificate.studentName},</p><p>This is to confirm that your <strong>${certificate.certificateType.replace(/_/g, ' ')}</strong> certificate (<strong>${certificate.certificateId}</strong>) for <strong>${certificate.course?.title || certificate.courseTitle || 'your course'}</strong> has been officially issued.</p><p>Please contact Barrownz Learning Academy (HR / Administration) to collect your certificate.</p><p>Regards,<br/>Barrownz Learning Academy</p>`,
+        });
+        certificate.emailStatus = 'SENT';
+        certificate.emailError = '';
+      } catch (emailErr) {
+        certificate.emailStatus = 'FAILED';
+        certificate.emailError = emailErr?.message || 'Failed to send certificate email';
+      }
+    }
+
+    await certificate.save();
+    return res.status(200).json({
+      success: true,
+      message: 'Notification retry completed',
+      certificate,
+    });
+  } catch (err) {
+    if (err?.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: 'A certificate with this Certificate ID already exists.',
+      });
+    }
     return next(err);
   }
 }

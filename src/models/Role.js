@@ -8,7 +8,7 @@ const RoleSchema = new mongoose.Schema(
       unique: true,
       trim: true,
       uppercase: true,
-      enum: ["SUPER_ADMIN", "ADMIN", "TRAINER", "STUDENT"],
+      enum: ["SUPER_ADMIN", "ADMIN", "HR", "TRAINER", "STUDENT"],
     },
     displayName: {
       type: String,

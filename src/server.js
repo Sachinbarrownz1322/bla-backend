@@ -21,6 +21,7 @@ import certificateRoutes from './routes/certificateRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
 import cmsRoutes from './routes/cmsRoutes.js';
 import inquiryRoutes from './routes/inquiryRoutes.js';
+import { MediaAsset } from './models/MediaAsset.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -53,6 +54,26 @@ app.use(
 );
 app.use(express.json({ limit: '10mb' }));
 app.use('/uploads', express.static(path.resolve(__dirname, '../uploads')));
+app.get('/uploads/*', async (req, res, next) => {
+  try {
+    const relKey = String(req.params[0] || '').replace(/^\/+/, '');
+    if (!relKey || relKey.includes('..')) {
+      return res.status(404).end();
+    }
+    const asset = await MediaAsset.findOne({ storageKey: relKey, isDeleted: false })
+      .select('+fileData mimeType')
+      .lean();
+    if (!asset?.fileData) {
+      return res.status(404).end();
+    }
+    const buf = Buffer.isBuffer(asset.fileData) ? asset.fileData : asset.fileData.buffer;
+    res.setHeader('Content-Type', asset.mimeType || 'application/octet-stream');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    return res.send(buf);
+  } catch (err) {
+    return next(err);
+  }
+});
 
 // API Routes
 app.use('/api/auth', authRoutes);

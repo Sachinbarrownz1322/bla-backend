@@ -34,9 +34,19 @@ const UserSchema = new mongoose.Schema(
     },
     roleName: {
       type: String,
-      enum: ["SUPER_ADMIN", "ADMIN", "TRAINER", "STUDENT"],
+      enum: ["SUPER_ADMIN", "ADMIN", "HR", "TRAINER", "STUDENT"],
       default: "STUDENT",
       index: true,
+    },
+    employeeId: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    department: {
+      type: String,
+      trim: true,
+      default: "",
     },
     otrProfile: {
       type: mongoose.Schema.Types.ObjectId,
