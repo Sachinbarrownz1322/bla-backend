@@ -2,6 +2,8 @@ import { Batch } from '../models/Batch.js';
 import { Course } from '../models/Course.js';
 import { User } from '../models/User.js';
 import { OTRProfile } from '../models/OTRProfile.js';
+import { EnrollmentFee } from '../models/EnrollmentFee.js';
+import { createEnrollmentFeeSnapshot } from '../utils/enrollmentSnapshot.js';
 import { logAudit } from '../utils/auditLogger.js';
 
 function buildBatchScopeFilter(user) {
@@ -208,6 +210,12 @@ export async function enrollStudentInBatch(req, res, next) {
     });
     await batch.save();
 
+    const { snapshot } = await createEnrollmentFeeSnapshot({
+      studentId: studentUser._id,
+      courseId: batch.course,
+      batchId: batch._id,
+    });
+
     await logAudit({
       req,
       actor: req.user.id,
@@ -228,6 +236,11 @@ export async function enrollStudentInBatch(req, res, next) {
       message: `Student ${otrProfile.otrNumber} enrolled in batch ${batch.code}`,
       batchId: batch._id,
       enrolledCount: batch.students.length,
+      enrollmentFee: {
+        id: snapshot._id,
+        enrollmentCode: snapshot.enrollmentCode,
+        originalTotalPayable: snapshot.originalTotalPayable,
+      },
     });
   } catch (err) {
     return next(err);
@@ -251,6 +264,18 @@ export async function updateEnrollmentStatus(req, res, next) {
 
     entry.status = status;
     await batch.save();
+
+    if (status === 'DROPPED' || status === 'CANCELLED') {
+      await EnrollmentFee.updateOne(
+        { student: studentId, course: batch.course, status: 'ACTIVE' },
+        { $set: { status: 'CANCELLED' } }
+      );
+    } else if (status === 'COMPLETED') {
+      await EnrollmentFee.updateOne(
+        { student: studentId, course: batch.course, status: 'ACTIVE' },
+        { $set: { status: 'COMPLETED' } }
+      );
+    }
 
     await logAudit({
       req,
@@ -317,6 +342,11 @@ export async function bulkEnrollStudents(req, res, next) {
         otrProfile: st.otrProfile || null,
         enrolledAt: new Date(),
         status: 'ACTIVE',
+      });
+      await createEnrollmentFeeSnapshot({
+        studentId: st._id,
+        courseId: batch.course,
+        batchId: batch._id,
       });
       existingSet.add(String(st._id));
       added += 1;

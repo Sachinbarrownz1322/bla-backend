@@ -1,15 +1,42 @@
 import { Router } from 'express';
-import { getFeeQuote, recordFeePayment, getStudentFeeHistory, decideRefundOrCancellation } from '../controllers/feeController.js';
+import {
+  getFeeQuote,
+  recordFeePayment,
+  getStudentFeeHistory,
+  decideRefundOrCancellation,
+  requestDiscount,
+  decideDiscount,
+  listDiscountRequests,
+  createInstallmentSchedule,
+  rescheduleInstallment,
+  getFinancialOverview,
+  listRefundRequests,
+  listEnrollmentFees,
+  getEnrollmentFinancialSummary,
+  createEnrollmentRazorpayOrder,
+  verifyEnrollmentRazorpayPayment,
+} from '../controllers/feeController.js';
 import { authenticate } from '../middleware/auth.js';
 import { authorizeRoles } from '../middleware/rbac.js';
 
 const router = Router();
 router.use(authenticate);
 
-router.get('/quote', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'STUDENT'), getFeeQuote);
-router.post('/record', authorizeRoles('SUPER_ADMIN', 'ADMIN'), recordFeePayment);
+router.get('/quote', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR', 'STUDENT'), getFeeQuote);
+router.post('/record', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR'), recordFeePayment);
 router.post('/:ledgerId/refund-decision', authorizeRoles('SUPER_ADMIN', 'ADMIN'), decideRefundOrCancellation);
+router.get('/discounts', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR'), listDiscountRequests);
+router.post('/discounts/request', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR'), requestDiscount);
+router.post('/discounts/:ledgerId/decide', authorizeRoles('SUPER_ADMIN', 'ADMIN'), decideDiscount);
+router.get('/overview', authorizeRoles('SUPER_ADMIN', 'ADMIN'), getFinancialOverview);
+router.get('/refunds', authorizeRoles('SUPER_ADMIN', 'ADMIN'), listRefundRequests);
+router.get('/enrollments', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR', 'STUDENT'), listEnrollmentFees);
+router.get('/enrollments/:id/summary', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR', 'STUDENT'), getEnrollmentFinancialSummary);
+router.post('/enrollments/:id/installments', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR'), createInstallmentSchedule);
+router.patch('/installments/:installmentId/reschedule', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR'), rescheduleInstallment);
+router.post('/payments/razorpay/order', authorizeRoles('STUDENT'), createEnrollmentRazorpayOrder);
+router.post('/payments/razorpay/verify', authorizeRoles('STUDENT'), verifyEnrollmentRazorpayPayment);
 router.get('/me', authorizeRoles('STUDENT', 'ADMIN', 'SUPER_ADMIN'), getStudentFeeHistory);
-router.get('/student/:studentId', authorizeRoles('SUPER_ADMIN', 'ADMIN'), getStudentFeeHistory);
+router.get('/student/:studentId', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR'), getStudentFeeHistory);
 
 export default router;

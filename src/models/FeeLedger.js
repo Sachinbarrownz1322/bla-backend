@@ -18,6 +18,18 @@ const FeeLedgerSchema = new mongoose.Schema(
       ref: 'Course',
       default: null,
     },
+    enrollmentFee: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'EnrollmentFee',
+      default: null,
+      index: true,
+    },
+    entryType: {
+      type: String,
+      enum: ['PAYMENT', 'DISCOUNT_CREDIT', 'LATE_FEE_DEBIT', 'REFUND_REVERSAL', 'MANUAL_ADJUSTMENT'],
+      default: 'PAYMENT',
+      index: true,
+    },
     courseTitle: {
       type: String,
       default: '',
@@ -71,6 +83,15 @@ const FeeLedgerSchema = new mongoose.Schema(
       default: '',
       trim: true,
     },
+    installmentAllocations: {
+      type: [
+        {
+          installment: { type: mongoose.Schema.Types.ObjectId, ref: 'FeeInstallment', required: true },
+          amount: { type: Number, required: true, min: 0 },
+        },
+      ],
+      default: [],
+    },
     recordedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
@@ -83,6 +104,22 @@ const FeeLedgerSchema = new mongoose.Schema(
       decidedAt: { type: Date, default: null },
       previousRegistrationFeePaid: { type: Boolean, default: null },
       newRegistrationFeePaid: { type: Boolean, default: null },
+    },
+    discountRequest: {
+      status: {
+        type: String,
+        enum: ['NONE', 'PENDING', 'APPROVED', 'REJECTED', 'CANCELLED'],
+        default: 'NONE',
+      },
+      discountType: { type: String, enum: ['AMOUNT', 'PERCENT', null], default: null },
+      requestedValue: { type: Number, default: 0, min: 0 },
+      approvedDiscountAmount: { type: Number, default: 0, min: 0 },
+      reason: { type: String, default: '', trim: true },
+      decisionRemarks: { type: String, default: '', trim: true },
+      initiatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      initiatedAt: { type: Date, default: null },
+      decidedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+      decidedAt: { type: Date, default: null },
     },
   },
   { timestamps: true }

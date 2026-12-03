@@ -1,4 +1,10 @@
+import crypto from 'crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import mongoose from 'mongoose';
+import Razorpay from 'razorpay';
 import { FeeLedger } from '../models/FeeLedger.js';
+import { EnrollmentFee } from '../models/EnrollmentFee.js';
+import { FeeInstallment } from '../models/FeeInstallment.js';
 import { User } from '../models/User.js';
 import { Course } from '../models/Course.js';
 import { logAudit } from '../utils/auditLogger.js';
@@ -26,9 +32,41 @@ export async function getFeeQuote(req, res, next) {
       });
     }
     const studentId = isStudent ? String(req.user.id) : requestedStudentId;
-    const { courseId } = req.query;
-    if (!studentId || !courseId) {
-      return res.status(400).json({ success: false, message: 'studentId and courseId are required' });
+    const { courseId, enrollmentFeeId } = req.query;
+    if (!studentId || (!courseId && !enrollmentFeeId)) {
+      return res.status(400).json({ success: false, message: 'studentId and courseId (or enrollmentFeeId) are required' });
+    }
+
+    const snap = enrollmentFeeId
+      ? await EnrollmentFee.findById(enrollmentFeeId).lean()
+      : await EnrollmentFee.findOne({ student: studentId, course: courseId, status: 'ACTIVE' }).lean();
+
+    if (snap) {
+      if (isStudent && String(snap.student) !== String(req.user.id)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Access denied: you can only request your own fee quote.',
+        });
+      }
+      const courseDoc = await Course.findById(snap.course).select('title code').lean();
+      return res.status(200).json({
+        success: true,
+        quoteSource: 'ENROLLMENT_SNAPSHOT',
+        breakdown: {
+          enrollmentFeeId: snap._id,
+          enrollmentCode: snap.enrollmentCode,
+          courseTitle: courseDoc?.title || 'Course',
+          baseCourseFee: snap.baseCourseFee,
+          promoDiscountPercent: snap.promoDiscountPercent,
+          promoDiscountAmount: snap.promoDiscountAmount,
+          courseFee: snap.netCourseFee,
+          registrationFeeStandard: DEFAULT_REGISTRATION_FEE,
+          previouslyPaidRegistrationFee: snap.previouslyPaidRegistrationFee,
+          registrationFeePayable: snap.registrationFee,
+          totalPayable: snap.originalTotalPayable,
+          registrationFeeAlreadyPaid: snap.registrationFee === 0,
+        },
+      });
     }
 
     const [student, course] = await Promise.all([
@@ -77,14 +115,15 @@ export async function recordFeePayment(req, res, next) {
       return res.status(409).json({ success: false, message: 'Duplicate transaction reference. Payment already recorded.' });
     }
 
-    const [student, course] = await Promise.all([
+    const [student, course, activeSnap] = await Promise.all([
       User.findById(studentId).lean(),
       Course.findById(courseId).lean(),
+      EnrollmentFee.findOne({ student: studentId, course: courseId, status: 'ACTIVE' }).lean(),
     ]);
     if (!student) return res.status(404).json({ success: false, message: 'Student not found' });
     if (!course) return res.status(404).json({ success: false, message: 'Course not found' });
 
-    const courseFee = computeCourseFee(course);
+    const courseFee = activeSnap ? activeSnap.netCourseFee : computeCourseFee(course);
     const expectedRegFee =
       paymentStatus === 'PAID' && !student.registrationFeePaid ? DEFAULT_REGISTRATION_FEE : 0;
     const expectedTotalPayable = courseFee + expectedRegFee;
@@ -103,7 +142,24 @@ export async function recordFeePayment(req, res, next) {
           message: 'amountPaid must be a valid finite positive number.',
         });
       }
-      if (amountPaid !== expectedTotalPayable) {
+      const isInstallmentOrPartial =
+        Boolean(activeSnap) &&
+        (Boolean(req.body.enrollmentFeeId) ||
+          Array.isArray(req.body.allocations) ||
+          amountPaid < expectedTotalPayable);
+
+      if (isInstallmentOrPartial) {
+        const summary = await computeEnrollmentSummaryData(activeSnap._id);
+        if (!summary) {
+          return res.status(404).json({ success: false, message: 'Enrollment fee snapshot not found.' });
+        }
+        if (amountPaid > summary.outstandingBalance) {
+          return res.status(400).json({
+            success: false,
+            message: `Payment amount ₹${amountPaid} exceeds outstanding balance ₹${summary.outstandingBalance}.`,
+          });
+        }
+      } else if (amountPaid !== expectedTotalPayable) {
         return res.status(400).json({
           success: false,
           message: `Exact payment required: expected ₹${expectedTotalPayable}, received ₹${amountPaid}.`,
@@ -138,23 +194,66 @@ export async function recordFeePayment(req, res, next) {
     }
 
     const totalPayable = courseFee + registrationFeePayable;
+    const paidNum = Number(amountPaid ?? totalPayable);
 
-    const entry = await FeeLedger.create({
-      student: student._id,
-      otrProfile: student.otrProfile || null,
-      course: course._id,
-      courseTitle: course.title,
-      courseFee,
-      registrationFee: registrationFeePayable,
-      previouslyPaidRegistrationFee,
-      totalPayable,
-      amountPaid: Number(amountPaid ?? totalPayable),
-      paymentMode: paymentMode || 'UPI',
-      transactionRef: String(transactionRef).trim(),
-      status: paymentStatus,
-      remarks: String(remarks || '').trim(),
-      recordedBy: req.user.id,
-    });
+    let entry;
+    if (activeSnap && paymentStatus === 'PAID') {
+      const session = await mongoose.startSession();
+      try {
+        await session.withTransaction(async () => {
+          const installmentAllocations = await allocateAmountToInstallments({
+            enrollmentFeeId: activeSnap._id,
+            amount: paidNum,
+            explicitAllocations: Array.isArray(req.body.allocations) ? req.body.allocations : null,
+            session,
+          });
+          const [created] = await FeeLedger.create(
+            [
+              {
+                student: student._id,
+                otrProfile: student.otrProfile || null,
+                course: course._id,
+                enrollmentFee: activeSnap._id,
+                courseTitle: course.title,
+                courseFee,
+                registrationFee: registrationFeePayable,
+                previouslyPaidRegistrationFee,
+                totalPayable,
+                amountPaid: paidNum,
+                paymentMode: paymentMode || 'UPI',
+                transactionRef: String(transactionRef).trim(),
+                status: paymentStatus,
+                remarks: String(remarks || '').trim(),
+                recordedBy: req.user.id,
+                installmentAllocations,
+              },
+            ],
+            { session }
+          );
+          entry = created;
+        });
+      } finally {
+        await session.endSession();
+      }
+    } else {
+      entry = await FeeLedger.create({
+        student: student._id,
+        otrProfile: student.otrProfile || null,
+        course: course._id,
+        enrollmentFee: activeSnap?._id || null,
+        courseTitle: course.title,
+        courseFee,
+        registrationFee: registrationFeePayable,
+        previouslyPaidRegistrationFee,
+        totalPayable,
+        amountPaid: paidNum,
+        paymentMode: paymentMode || 'UPI',
+        transactionRef: String(transactionRef).trim(),
+        status: paymentStatus,
+        remarks: String(remarks || '').trim(),
+        recordedBy: req.user.id,
+      });
+    }
 
     await logAudit({
       req,
@@ -227,6 +326,13 @@ export async function decideRefundOrCancellation(req, res, next) {
     const entry = await FeeLedger.findById(req.params.ledgerId);
     if (!entry) return res.status(404).json({ success: false, message: 'Fee ledger entry not found' });
 
+    if (entry.recordedBy && String(entry.recordedBy) === String(req.user.id)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Dual approval required: the initiator of this fee entry cannot approve its refund/cancellation.',
+      });
+    }
+
     const student = await User.findById(entry.student);
     if (!student) return res.status(404).json({ success: false, message: 'Student not found' });
 
@@ -275,5 +381,1044 @@ export async function decideRefundOrCancellation(req, res, next) {
     });
   } catch (err) {
     return next(err);
+  }
+}
+
+export async function listDiscountRequests(req, res, next) {
+  try {
+    const statusFilter = req.query.status ? String(req.query.status).toUpperCase() : null;
+    const filter = { 'discountRequest.status': { $ne: 'NONE' } };
+    if (statusFilter && ['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED'].includes(statusFilter)) {
+      filter['discountRequest.status'] = statusFilter;
+    }
+
+    const entries = await FeeLedger.find(filter)
+      .populate('student', 'name email')
+      .populate('course', 'title code')
+      .populate('discountRequest.initiatedBy', 'name email roleName')
+      .populate('discountRequest.decidedBy', 'name email roleName')
+      .sort({ 'discountRequest.initiatedAt': -1, createdAt: -1 })
+      .lean();
+
+    return res.status(200).json({ success: true, count: entries.length, entries });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function requestDiscount(req, res, next) {
+  try {
+    const { ledgerId, discountType, requestedValue, reason } = req.body;
+    if (!ledgerId || !['AMOUNT', 'PERCENT'].includes(discountType)) {
+      return res.status(400).json({
+        success: false,
+        message: 'ledgerId and discountType (AMOUNT or PERCENT) are required',
+      });
+    }
+    const val = Number(requestedValue);
+    if (!Number.isFinite(val) || val <= 0) {
+      return res.status(400).json({ success: false, message: 'requestedValue must be a positive number' });
+    }
+    if (discountType === 'PERCENT' && val > 100) {
+      return res.status(400).json({ success: false, message: 'Percentage discount cannot exceed 100%' });
+    }
+    if (!reason || !String(reason).trim()) {
+      return res.status(400).json({ success: false, message: 'Mandatory reason is required for discount request' });
+    }
+
+    const entry = await FeeLedger.findById(ledgerId);
+    if (!entry) return res.status(404).json({ success: false, message: 'Fee ledger entry not found' });
+
+    if (entry.status !== 'PENDING') {
+      return res.status(409).json({
+        success: false,
+        message: `Cannot request discount on ${entry.status} fee entry; completed/paid records are immutable.`,
+      });
+    }
+    if (entry.discountRequest?.status === 'PENDING' || entry.discountRequest?.status === 'APPROVED') {
+      return res.status(409).json({
+        success: false,
+        message: `Discount request is already ${entry.discountRequest.status} for this entry.`,
+      });
+    }
+
+    const linkedSnap = entry.enrollmentFee
+      ? await EnrollmentFee.findById(entry.enrollmentFee).select('promoDiscountAmount').lean()
+      : await EnrollmentFee.findOne({ student: entry.student, course: entry.course, status: 'ACTIVE' })
+          .select('promoDiscountAmount')
+          .lean();
+    if (linkedSnap && Number(linkedSnap.promoDiscountAmount || 0) > 0) {
+      return res.status(409).json({
+        success: false,
+        message: 'Promotional discount already applied; individual discounts cannot be combined.',
+      });
+    }
+
+    if (discountType === 'AMOUNT' && val > entry.courseFee) {
+      return res.status(400).json({
+        success: false,
+        message: `Requested discount (₹${val}) cannot exceed course fee (₹${entry.courseFee}).`,
+      });
+    }
+
+    entry.discountRequest = {
+      status: 'PENDING',
+      discountType,
+      requestedValue: val,
+      approvedDiscountAmount: 0,
+      reason: String(reason).trim(),
+      decisionRemarks: '',
+      initiatedBy: req.user.id,
+      initiatedAt: new Date(),
+      decidedBy: null,
+      decidedAt: null,
+    };
+    await entry.save();
+
+    await logAudit({
+      req,
+      actor: req.user.id,
+      actorEmail: req.user.email,
+      role: req.user.roleName,
+      action: 'FEE_DISCOUNT_REQUESTED',
+      targetCollection: 'fee_ledgers',
+      targetId: entry._id,
+      details: { discountType, requestedValue: val, reason: entry.discountRequest.reason },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Discount request submitted for dual approval',
+      entry,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function decideDiscount(req, res, next) {
+  try {
+    const { decision, remarks } = req.body;
+    if (!['APPROVED', 'REJECTED', 'CANCELLED'].includes(decision)) {
+      return res.status(400).json({
+        success: false,
+        message: 'decision must be APPROVED, REJECTED, or CANCELLED',
+      });
+    }
+
+    const entry = await FeeLedger.findById(req.params.ledgerId).lean();
+    if (!entry) return res.status(404).json({ success: false, message: 'Fee ledger entry not found' });
+
+    if (entry.discountRequest?.status !== 'PENDING') {
+      return res.status(409).json({
+        success: false,
+        message: `Discount request is not PENDING (current status: ${entry.discountRequest?.status || 'NONE'}).`,
+      });
+    }
+
+    // Dual approval: initiator cannot approve/reject their own request
+    if (entry.discountRequest.initiatedBy && String(entry.discountRequest.initiatedBy) === String(req.user.id)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Dual approval required: initiator cannot approve or reject their own discount request.',
+      });
+    }
+
+    if (entry.status !== 'PENDING') {
+      return res.status(409).json({
+        success: false,
+        message: `Cannot apply discount to ${entry.status} fee entry.`,
+      });
+    }
+
+    let approvedAmount = 0;
+    let newTotalPayable = entry.totalPayable;
+    if (decision === 'APPROVED') {
+      const rawDiscount =
+        entry.discountRequest.discountType === 'PERCENT'
+          ? Math.round((entry.courseFee * entry.discountRequest.requestedValue) / 100)
+          : entry.discountRequest.requestedValue;
+      approvedAmount = Math.min(entry.courseFee, Math.max(0, rawDiscount));
+      newTotalPayable = Math.max(0, entry.courseFee - approvedAmount) + (entry.registrationFee || 0);
+    }
+
+    // Atomic conditional update prevents concurrent race conditions
+    const updated = await FeeLedger.findOneAndUpdate(
+      {
+        _id: req.params.ledgerId,
+        status: 'PENDING',
+        'discountRequest.status': 'PENDING',
+        'discountRequest.initiatedBy': { $ne: req.user.id },
+      },
+      {
+        $set: {
+          totalPayable: newTotalPayable,
+          'discountRequest.status': decision,
+          'discountRequest.approvedDiscountAmount': approvedAmount,
+          'discountRequest.decisionRemarks': String(remarks || '').trim(),
+          'discountRequest.decidedBy': req.user.id,
+          'discountRequest.decidedAt': new Date(),
+        },
+      },
+      { returnDocument: 'after' }
+    );
+
+    if (!updated) {
+      return res.status(409).json({
+        success: false,
+        message: 'Discount request was already processed by another concurrent request.',
+      });
+    }
+
+    await logAudit({
+      req,
+      actor: req.user.id,
+      actorEmail: req.user.email,
+      role: req.user.roleName,
+      action: `FEE_DISCOUNT_${decision}`,
+      targetCollection: 'fee_ledgers',
+      targetId: updated._id,
+      details: {
+        decision,
+        approvedDiscountAmount: approvedAmount,
+        newTotalPayable: updated.totalPayable,
+        remarks: updated.discountRequest.decisionRemarks,
+      },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `Discount request ${decision.toLowerCase()}`,
+      entry: updated,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+const razorpayClientFactoryStorage = new AsyncLocalStorage();
+let razorpayClientFactoryOverride = null;
+
+export function setRazorpayClientFactoryForTesting(factoryFn) {
+  razorpayClientFactoryOverride = typeof factoryFn === 'function' ? factoryFn : null;
+}
+
+export function runWithRazorpayClientFactoryForTesting(factoryFn, fn) {
+  return razorpayClientFactoryStorage.run(typeof factoryFn === 'function' ? factoryFn : null, fn);
+}
+
+function getRazorpayClient() {
+  const scopedFactory = razorpayClientFactoryStorage.getStore();
+  if (scopedFactory) {
+    return scopedFactory();
+  }
+  if (razorpayClientFactoryOverride) {
+    return razorpayClientFactoryOverride();
+  }
+  const keyId = (process.env.RAZORPAY_KEY_ID || '').trim();
+  const keySecret = (process.env.RAZORPAY_KEY_SECRET || '').trim();
+  if (!keyId || !keySecret) {
+    const err = new Error('Razorpay is not configured on the server.');
+    err.statusCode = 503;
+    throw err;
+  }
+  return { client: new Razorpay({ key_id: keyId, key_secret: keySecret }), keyId, keySecret };
+}
+
+async function computeEnrollmentSummaryData(enrollmentFeeId, session = null) {
+  const snap = await EnrollmentFee.findById(enrollmentFeeId).session(session || null).lean();
+  if (!snap) return null;
+
+  const [ledgerRows, installments] = await Promise.all([
+    FeeLedger.find({ enrollmentFee: snap._id }).session(session || null).lean(),
+    FeeInstallment.find({ enrollmentFee: snap._id }).sort({ installmentNumber: 1 }).session(session || null).lean(),
+  ]);
+
+  let approvedDiscounts = 0;
+  let approvedLateFees = 0;
+  let totalSuccessfulPayments = 0;
+  let totalRefunded = 0;
+  let totalAllocatedToInstallments = 0;
+
+  for (const row of ledgerRows) {
+    if (row.entryType === 'DISCOUNT_CREDIT' && row.status === 'PAID') {
+      approvedDiscounts += Number(row.amountPaid || 0);
+    } else if (row.discountRequest?.status === 'APPROVED' && Number(row.discountRequest?.approvedDiscountAmount || 0) > 0) {
+      approvedDiscounts += Number(row.discountRequest.approvedDiscountAmount || 0);
+    }
+    if (row.entryType === 'LATE_FEE_DEBIT' && row.status === 'PAID') {
+      approvedLateFees += Number(row.amountPaid || 0);
+    }
+    if ((row.entryType === 'PAYMENT' || !row.entryType) && row.status === 'PAID') {
+      totalSuccessfulPayments += Number(row.amountPaid || 0);
+      for (const alloc of row.installmentAllocations || []) {
+        totalAllocatedToInstallments += Number(alloc.amount || 0);
+      }
+    }
+    if (row.entryType === 'REFUND_REVERSAL' || (row.entryType === 'PAYMENT' && row.status === 'REFUNDED')) {
+      totalRefunded += Number(row.amountPaid || 0);
+    }
+  }
+
+  const originalTotalPayable = Number(snap.originalTotalPayable || 0);
+  const netPayable = Math.max(0, originalTotalPayable - approvedDiscounts + approvedLateFees);
+  const rawBalance = netPayable - totalSuccessfulPayments + totalRefunded;
+  const outstandingBalance = Math.max(0, rawBalance);
+  const unallocatedCredit = Math.max(0, totalSuccessfulPayments - totalRefunded - totalAllocatedToInstallments);
+
+  const now = new Date();
+  let paidInstallmentCount = 0;
+  let pendingInstallmentCount = 0;
+  let overdueInstallmentCount = 0;
+  for (const inst of installments) {
+    if (inst.status === 'PAID') paidInstallmentCount += 1;
+    else if (inst.status !== 'CANCELLED') {
+      pendingInstallmentCount += 1;
+      if (inst.dueDate && new Date(inst.dueDate) < now && inst.amountPaid < inst.amountDue) {
+        overdueInstallmentCount += 1;
+      }
+    }
+  }
+
+  return {
+    enrollmentFee: snap,
+    originalTotalPayable,
+    approvedDiscounts,
+    approvedLateFees,
+    netPayable,
+    totalSuccessfulPayments,
+    totalRefunded,
+    outstandingBalance,
+    unallocatedCredit,
+    installmentCount: installments.length,
+    paidInstallmentCount,
+    pendingInstallmentCount,
+    overdueInstallmentCount,
+    installments,
+  };
+}
+
+export async function getFinancialOverview(req, res, next) {
+  try {
+    const [enrollmentAgg, ledgerAgg] = await Promise.all([
+      EnrollmentFee.aggregate([
+        {
+          $group: {
+            _id: null,
+            totalEnrollments: { $sum: 1 },
+            activeEnrollments: { $sum: { $cond: [{ $eq: ['$status', 'ACTIVE'] }, 1, 0] } },
+            cancelledEnrollments: { $sum: { $cond: [{ $eq: ['$status', 'CANCELLED'] }, 1, 0] } },
+            completedEnrollments: { $sum: { $cond: [{ $eq: ['$status', 'COMPLETED'] }, 1, 0] } },
+            originalTotalPayable: { $sum: { $ifNull: ['$originalTotalPayable', 0] } },
+          },
+        },
+      ]),
+      FeeLedger.aggregate([
+        {
+          $group: {
+            _id: null,
+            approvedDiscounts: {
+              $sum: {
+                $cond: [
+                  {
+                    $or: [
+                      { $and: [{ $eq: ['$entryType', 'DISCOUNT_CREDIT'] }, { $eq: ['$status', 'PAID'] }] },
+                      { $eq: ['$discountRequest.status', 'APPROVED'] },
+                    ],
+                  },
+                  { $ifNull: ['$discountRequest.approvedDiscountAmount', { $ifNull: ['$amountPaid', 0] }] },
+                  0,
+                ],
+              },
+            },
+            approvedLateFees: {
+              $sum: {
+                $cond: [
+                  { $and: [{ $eq: ['$entryType', 'LATE_FEE_DEBIT'] }, { $eq: ['$status', 'PAID'] }] },
+                  { $ifNull: ['$amountPaid', 0] },
+                  0,
+                ],
+              },
+            },
+            totalSuccessfulPayments: {
+              $sum: {
+                $cond: [
+                  { $and: [{ $in: ['$entryType', ['PAYMENT', null]] }, { $eq: ['$status', 'PAID'] }] },
+                  { $ifNull: ['$amountPaid', 0] },
+                  0,
+                ],
+              },
+            },
+            totalRefunded: {
+              $sum: {
+                $cond: [
+                  {
+                    $or: [
+                      { $eq: ['$entryType', 'REFUND_REVERSAL'] },
+                      { $and: [{ $eq: ['$entryType', 'PAYMENT'] }, { $eq: ['$status', 'REFUNDED'] }] },
+                    ],
+                  },
+                  { $ifNull: ['$amountPaid', 0] },
+                  0,
+                ],
+              },
+            },
+            pendingDiscountRequests: {
+              $sum: {
+                $cond: [
+                  { $in: ['$discountRequest.status', ['PENDING', 'PENDING_SECOND_APPROVAL']] },
+                  1,
+                  0,
+                ],
+              },
+            },
+            pendingRefundRequests: {
+              $sum: {
+                $cond: [
+                  { $in: ['$refundDecision.status', ['PENDING', 'PENDING_SECOND_APPROVAL']] },
+                  1,
+                  0,
+                ],
+              },
+            },
+          },
+        },
+      ]),
+    ]);
+
+    const e = enrollmentAgg[0] || {};
+    const l = ledgerAgg[0] || {};
+    const originalTotalPayable = Number(e.originalTotalPayable || 0);
+    const approvedDiscounts = Number(l.approvedDiscounts || 0);
+    const approvedLateFees = Number(l.approvedLateFees || 0);
+    const totalSuccessfulPayments = Number(l.totalSuccessfulPayments || 0);
+    const totalRefunded = Number(l.totalRefunded || 0);
+    const netPayable = Math.max(0, originalTotalPayable - approvedDiscounts + approvedLateFees);
+    const outstandingBalance = Math.max(0, netPayable - totalSuccessfulPayments + totalRefunded);
+
+    return res.status(200).json({
+      success: true,
+      overview: {
+        totalEnrollments: Number(e.totalEnrollments || 0),
+        activeEnrollments: Number(e.activeEnrollments || 0),
+        cancelledEnrollments: Number(e.cancelledEnrollments || 0),
+        completedEnrollments: Number(e.completedEnrollments || 0),
+        originalTotalPayable,
+        approvedDiscounts,
+        approvedLateFees,
+        netPayable,
+        totalSuccessfulPayments,
+        totalRefunded,
+        outstandingBalance,
+        pendingDiscountRequests: Number(l.pendingDiscountRequests || 0),
+        pendingRefundRequests: Number(l.pendingRefundRequests || 0),
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function listRefundRequests(req, res, next) {
+  try {
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 20));
+    const status = String(req.query.status || '').trim().toUpperCase();
+    const search = String(req.query.search || '').trim();
+
+    const filter = {
+      $or: [
+        { entryType: 'REFUND_REVERSAL' },
+        { 'refundDecision.status': { $exists: true, $ne: null } },
+        { status: 'REFUNDED' },
+      ],
+    };
+    if (status) {
+      filter.$and = [
+        {
+          $or: [{ 'refundDecision.status': status }, { status }],
+        },
+      ];
+    }
+    if (search) {
+      const regex = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      filter.$and = [...(filter.$and || []), { transactionRef: regex }];
+    }
+
+    const [total, docs] = await Promise.all([
+      FeeLedger.countDocuments(filter),
+      FeeLedger.find(filter)
+        .populate('student', 'name email')
+        .populate('enrollmentFee', 'enrollmentCode courseTitle')
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+    ]);
+
+    const items = docs.map((row) => ({
+      id: row._id,
+      transactionRef: row.transactionRef,
+      student: row.student ? { id: row.student._id, name: row.student.name, email: row.student.email } : null,
+      enrollmentCode: row.enrollmentFee?.enrollmentCode || null,
+      courseTitle: row.courseTitle || row.enrollmentFee?.courseTitle || null,
+      amount: Number(row.amountPaid || 0),
+      status: row.refundDecision?.status || row.status,
+      reason: row.refundDecision?.reason || row.remarks || '',
+      requestedAt: row.createdAt,
+      refundDecision: row.refundDecision || null,
+    }));
+
+    return res.status(200).json({
+      success: true,
+      items,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit) || 1,
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function listEnrollmentFees(req, res, next) {
+  try {
+    const isStudent = req.user.roleName === 'STUDENT';
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 20));
+    const search = String(req.query.search || '').trim();
+    const status = String(req.query.status || '').trim().toUpperCase();
+    const courseId = String(req.query.courseId || '').trim();
+    const financialStatus = String(req.query.financialStatus || '').trim().toUpperCase();
+
+    if (status && !['ACTIVE', 'CANCELLED', 'COMPLETED'].includes(status)) {
+      return res.status(400).json({ success: false, message: 'Invalid enrollment status filter.' });
+    }
+    if (courseId && !mongoose.Types.ObjectId.isValid(courseId)) {
+      return res.status(400).json({ success: false, message: 'Invalid courseId filter.' });
+    }
+    if (financialStatus && !['PAID', 'OUTSTANDING'].includes(financialStatus)) {
+      return res.status(400).json({ success: false, message: 'Invalid financialStatus filter.' });
+    }
+
+    const filter = {};
+    if (isStudent) {
+      filter.student = new mongoose.Types.ObjectId(req.user.id);
+    }
+    if (status) filter.status = status;
+    if (courseId) filter.course = new mongoose.Types.ObjectId(courseId);
+
+    if (search) {
+      const regex = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      const matchingUsers = await User.find({ $or: [{ name: regex }, { email: regex }] })
+        .select('_id')
+        .limit(50)
+        .lean();
+      const userIds = matchingUsers.map((u) => u._id);
+      const orClauses = [{ enrollmentCode: regex }, { courseTitle: regex }];
+      if (userIds.length > 0 && !isStudent) {
+        orClauses.push({ student: { $in: userIds } });
+      }
+      filter.$or = orClauses;
+    }
+
+    const [total, docs] = await Promise.all([
+      EnrollmentFee.countDocuments(filter),
+      EnrollmentFee.find(filter)
+        .populate('student', 'name email registrationFeePaid')
+        .populate('course', 'title code')
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+    ]);
+
+    const enrollmentIds = docs.map((d) => d._id);
+    const ledgerAgg = enrollmentIds.length
+      ? await FeeLedger.aggregate([
+          { $match: { enrollmentFee: { $in: enrollmentIds } } },
+          {
+            $group: {
+              _id: '$enrollmentFee',
+              approvedDiscounts: {
+                $sum: {
+                  $cond: [
+                    {
+                      $or: [
+                        { $and: [{ $eq: ['$entryType', 'DISCOUNT_CREDIT'] }, { $eq: ['$status', 'PAID'] }] },
+                        { $eq: ['$discountRequest.status', 'APPROVED'] },
+                      ],
+                    },
+                    { $ifNull: ['$discountRequest.approvedDiscountAmount', { $ifNull: ['$amountPaid', 0] }] },
+                    0,
+                  ],
+                },
+              },
+              approvedLateFees: {
+                $sum: {
+                  $cond: [
+                    { $and: [{ $eq: ['$entryType', 'LATE_FEE_DEBIT'] }, { $eq: ['$status', 'PAID'] }] },
+                    { $ifNull: ['$amountPaid', 0] },
+                    0,
+                  ],
+                },
+              },
+              totalSuccessfulPayments: {
+                $sum: {
+                  $cond: [
+                    { $and: [{ $in: ['$entryType', ['PAYMENT', null]] }, { $eq: ['$status', 'PAID'] }] },
+                    { $ifNull: ['$amountPaid', 0] },
+                    0,
+                  ],
+                },
+              },
+              totalRefunded: {
+                $sum: {
+                  $cond: [
+                    {
+                      $or: [
+                        { $eq: ['$entryType', 'REFUND_REVERSAL'] },
+                        { $and: [{ $eq: ['$entryType', 'PAYMENT'] }, { $eq: ['$status', 'REFUNDED'] }] },
+                      ],
+                    },
+                    { $ifNull: ['$amountPaid', 0] },
+                    0,
+                  ],
+                },
+              },
+            },
+          },
+        ])
+      : [];
+
+    const aggMap = new Map(ledgerAgg.map((a) => [String(a._id), a]));
+    let items = docs.map((snap) => {
+      const a = aggMap.get(String(snap._id)) || {};
+      const originalTotalPayable = Number(snap.originalTotalPayable || 0);
+      const approvedDiscounts = Number(a.approvedDiscounts || 0);
+      const approvedLateFees = Number(a.approvedLateFees || 0);
+      const totalSuccessfulPayments = Number(a.totalSuccessfulPayments || 0);
+      const totalRefunded = Number(a.totalRefunded || 0);
+      const netPayable = Math.max(0, originalTotalPayable - approvedDiscounts + approvedLateFees);
+      const outstandingBalance = Math.max(0, netPayable - totalSuccessfulPayments + totalRefunded);
+
+      return {
+        id: snap._id,
+        enrollmentCode: snap.enrollmentCode,
+        student: snap.student
+          ? {
+              id: snap.student._id,
+              name: snap.student.name,
+              email: snap.student.email,
+              registrationFeePaid: Boolean(snap.student.registrationFeePaid),
+            }
+          : null,
+        course: snap.course ? { id: snap.course._id, title: snap.course.title, code: snap.course.code } : null,
+        courseTitle: snap.courseTitle || snap.course?.title || '',
+        enrolledAt: snap.snapshotAt || snap.createdAt,
+        status: snap.status,
+        originalTotalPayable,
+        approvedDiscounts,
+        approvedLateFees,
+        netPayable,
+        totalSuccessfulPayments,
+        totalRefunded,
+        outstandingBalance,
+        currency: snap.currency || 'INR',
+      };
+    });
+
+    if (financialStatus === 'PAID') {
+      items = items.filter((i) => i.outstandingBalance === 0);
+    } else if (financialStatus === 'OUTSTANDING') {
+      items = items.filter((i) => i.outstandingBalance > 0);
+    }
+
+    return res.status(200).json({
+      success: true,
+      items,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit) || 1,
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function getEnrollmentFinancialSummary(req, res, next) {
+  try {
+    const summary = await computeEnrollmentSummaryData(req.params.id);
+    if (!summary) return res.status(404).json({ success: false, message: 'EnrollmentFee snapshot not found' });
+
+    if (req.user.roleName === 'STUDENT' && String(summary.enrollmentFee.student) !== String(req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied to this enrollment summary' });
+    }
+
+    return res.status(200).json({ success: true, summary });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function createInstallmentSchedule(req, res, next) {
+  const session = await mongoose.startSession();
+  try {
+    const { installments } = req.body;
+    if (!Array.isArray(installments) || installments.length === 0) {
+      return res.status(400).json({ success: false, message: 'installments array is required' });
+    }
+
+    let createdDocs = [];
+    await session.withTransaction(async () => {
+      const summary = await computeEnrollmentSummaryData(req.params.id, session);
+      if (!summary) {
+        const err = new Error('EnrollmentFee snapshot not found');
+        err.statusCode = 404;
+        throw err;
+      }
+      if (summary.enrollmentFee.status !== 'ACTIVE') {
+        const err = new Error(`Cannot create schedule for ${summary.enrollmentFee.status} enrollment`);
+        err.statusCode = 409;
+        throw err;
+      }
+      if (summary.installments.length > 0) {
+        const err = new Error('Installment schedule already exists for this enrollment');
+        err.statusCode = 409;
+        throw err;
+      }
+
+      let totalScheduled = 0;
+      const toInsert = installments.map((item, idx) => {
+        const amt = Number(item.amountDue);
+        const due = new Date(item.dueDate);
+        if (!Number.isFinite(amt) || amt <= 0) {
+          const err = new Error(`Installment #${idx + 1} amountDue must be positive`);
+          err.statusCode = 400;
+          throw err;
+        }
+        if (Number.isNaN(due.getTime())) {
+          const err = new Error(`Installment #${idx + 1} has invalid dueDate`);
+          err.statusCode = 400;
+          throw err;
+        }
+        totalScheduled += amt;
+        return {
+          enrollmentFee: summary.enrollmentFee._id,
+          student: summary.enrollmentFee.student,
+          installmentNumber: idx + 1,
+          amountDue: amt,
+          amountPaid: 0,
+          dueDate: due,
+          status: idx === 0 ? 'DUE' : 'UPCOMING',
+        };
+      });
+
+      if (Math.round(totalScheduled) !== Math.round(summary.netPayable)) {
+        const err = new Error(
+          `Sum of installments (₹${totalScheduled}) must equal netPayable (₹${summary.netPayable}).`
+        );
+        err.statusCode = 400;
+        throw err;
+      }
+
+      createdDocs = await FeeInstallment.insertMany(toInsert, { session });
+    });
+
+    await logAudit({
+      req,
+      actor: req.user.id,
+      actorEmail: req.user.email,
+      role: req.user.roleName,
+      action: 'INSTALLMENT_SCHEDULE_CREATED',
+      targetCollection: 'fee_installments',
+      targetId: req.params.id,
+      details: { count: createdDocs.length },
+    });
+
+    return res.status(201).json({ success: true, installments: createdDocs });
+  } catch (err) {
+    return next(err);
+  } finally {
+    await session.endSession();
+  }
+}
+
+export async function rescheduleInstallment(req, res, next) {
+  try {
+    const { newDueDate, reason } = req.body;
+    const due = new Date(newDueDate);
+    if (!newDueDate || Number.isNaN(due.getTime())) {
+      return res.status(400).json({ success: false, message: 'Valid newDueDate is required' });
+    }
+    if (!reason || !String(reason).trim()) {
+      return res.status(400).json({ success: false, message: 'Mandatory reason is required for rescheduling' });
+    }
+
+    const inst = await FeeInstallment.findById(req.params.installmentId);
+    if (!inst) return res.status(404).json({ success: false, message: 'Installment not found' });
+    if (['PAID', 'CANCELLED'].includes(inst.status)) {
+      return res.status(409).json({ success: false, message: `Cannot reschedule ${inst.status} installment` });
+    }
+
+    inst.dueDateHistory.push({
+      previousDueDate: inst.dueDate,
+      newDueDate: due,
+      reason: String(reason).trim(),
+      changedBy: req.user.id,
+      changedAt: new Date(),
+    });
+    inst.dueDate = due;
+    await inst.save();
+
+    await logAudit({
+      req,
+      actor: req.user.id,
+      actorEmail: req.user.email,
+      role: req.user.roleName,
+      action: 'INSTALLMENT_RESCHEDULED',
+      targetCollection: 'fee_installments',
+      targetId: inst._id,
+      details: { newDueDate: due, reason: String(reason).trim() },
+    });
+
+    return res.status(200).json({ success: true, installment: inst });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+async function allocateAmountToInstallments({ enrollmentFeeId, amount, explicitAllocations = null, session }) {
+  const installments = await FeeInstallment.find({
+    enrollmentFee: enrollmentFeeId,
+    status: { $nin: ['PAID', 'CANCELLED'] },
+  })
+    .sort({ installmentNumber: 1 })
+    .session(session);
+
+  if (installments.length === 0) return [];
+
+  const allocations = [];
+  if (Array.isArray(explicitAllocations) && explicitAllocations.length > 0) {
+    const seenIds = new Set();
+    for (const reqAlloc of explicitAllocations) {
+      const normalizedId = String(reqAlloc?.installmentId || '').trim();
+      if (!normalizedId || seenIds.has(normalizedId)) {
+        const err = new Error('Duplicate or missing installmentId in allocations array.');
+        err.statusCode = 400;
+        throw err;
+      }
+      seenIds.add(normalizedId);
+    }
+
+    const instMap = new Map(installments.map((i) => [String(i._id), i]));
+    let sum = 0;
+    for (const reqAlloc of explicitAllocations) {
+      const inst = instMap.get(String(reqAlloc.installmentId));
+      const allocAmt = Number(reqAlloc.amount);
+      if (!inst || !Number.isFinite(allocAmt) || allocAmt <= 0) {
+        const err = new Error('Invalid installment allocation');
+        err.statusCode = 400;
+        throw err;
+      }
+      const remaining = inst.amountDue - inst.amountPaid;
+      if (allocAmt > remaining) {
+        const err = new Error(`Allocation ₹${allocAmt} exceeds remaining balance ₹${remaining} on installment #${inst.installmentNumber}`);
+        err.statusCode = 400;
+        throw err;
+      }
+      inst.amountPaid += allocAmt;
+      inst.status = inst.amountPaid >= inst.amountDue ? 'PAID' : 'PARTIAL';
+      await inst.save({ session });
+      allocations.push({ installment: inst._id, amount: allocAmt });
+      sum += allocAmt;
+    }
+    if (Math.round(sum) !== Math.round(amount)) {
+      const err = new Error(`Allocation total (₹${sum}) must equal payment amount (₹${amount})`);
+      err.statusCode = 400;
+      throw err;
+    }
+    return allocations;
+  }
+
+  let remainingToAllocate = amount;
+  for (const inst of installments) {
+    if (remainingToAllocate <= 0) break;
+    const balance = inst.amountDue - inst.amountPaid;
+    if (balance <= 0) continue;
+    const apply = Math.min(balance, remainingToAllocate);
+    inst.amountPaid += apply;
+    inst.status = inst.amountPaid >= inst.amountDue ? 'PAID' : 'PARTIAL';
+    await inst.save({ session });
+    allocations.push({ installment: inst._id, amount: apply });
+    remainingToAllocate -= apply;
+  }
+  return allocations;
+}
+
+export async function createEnrollmentRazorpayOrder(req, res, next) {
+  try {
+    const { enrollmentFeeId, installmentId } = req.body;
+    if (!enrollmentFeeId) return res.status(400).json({ success: false, message: 'enrollmentFeeId is required' });
+
+    const summary = await computeEnrollmentSummaryData(enrollmentFeeId);
+    if (!summary) return res.status(404).json({ success: false, message: 'EnrollmentFee not found' });
+    if (String(summary.enrollmentFee.student) !== String(req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied to this enrollment' });
+    }
+    if (summary.outstandingBalance <= 0) {
+      return res.status(409).json({ success: false, message: 'No outstanding balance remaining' });
+    }
+
+    let amountINR = summary.outstandingBalance;
+    if (installmentId) {
+      const inst = summary.installments.find((i) => String(i._id) === String(installmentId));
+      if (!inst || inst.status === 'PAID' || inst.status === 'CANCELLED') {
+        return res.status(400).json({ success: false, message: 'Invalid or already paid installment' });
+      }
+      amountINR = Math.max(0, inst.amountDue - inst.amountPaid);
+    }
+
+    const { client, keyId } = getRazorpayClient();
+    const order = await client.orders.create({
+      amount: Math.round(amountINR * 100),
+      currency: summary.enrollmentFee.currency || 'INR',
+      receipt: `ENR_${String(summary.enrollmentFee.enrollmentCode).slice(-12)}_${Date.now().toString().slice(-6)}`,
+    });
+
+    return res.status(200).json({
+      success: true,
+      orderId: order.id,
+      amount: order.amount,
+      amountINR,
+      currency: order.currency,
+      keyId,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function verifyEnrollmentRazorpayPayment(req, res, next) {
+  const session = await mongoose.startSession();
+  try {
+    const { enrollmentFeeId, installmentId, razorpayOrderId, razorpayPaymentId, razorpaySignature } = req.body;
+    if (!enrollmentFeeId || !razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
+      return res.status(400).json({ success: false, message: 'Missing Razorpay verification fields' });
+    }
+
+    const { client, keySecret } = getRazorpayClient();
+    const expectedSig = crypto.createHmac('sha256', keySecret).update(`${razorpayOrderId}|${razorpayPaymentId}`).digest('hex');
+    if (expectedSig !== razorpaySignature) {
+      return res.status(400).json({ success: false, message: 'Invalid Razorpay signature' });
+    }
+
+    const existing = await FeeLedger.findOne({ transactionRef: razorpayPaymentId }).lean();
+    if (existing) {
+      return res.status(409).json({ success: false, message: 'Payment already recorded', entry: existing });
+    }
+
+    const snapPre = await EnrollmentFee.findById(enrollmentFeeId).lean();
+    if (!snapPre) {
+      return res.status(404).json({ success: false, message: 'Enrollment fee snapshot not found' });
+    }
+    if (req.user.roleName === 'STUDENT' && String(snapPre.student) !== String(req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Unauthorized enrollment' });
+    }
+
+    const [payment, order] = await Promise.all([
+      client.payments.fetch(razorpayPaymentId),
+      typeof client.orders?.fetch === 'function' ? client.orders.fetch(razorpayOrderId) : Promise.resolve(null),
+    ]);
+    if (
+      !payment ||
+      (payment.id && payment.id !== razorpayPaymentId) ||
+      payment.order_id !== razorpayOrderId ||
+      payment.status !== 'captured' ||
+      (payment.currency && String(payment.currency).toUpperCase() !== String(snapPre.currency || 'INR').toUpperCase())
+    ) {
+      return res.status(400).json({ success: false, message: 'Razorpay payment not verified/captured' });
+    }
+    if (order) {
+      if (Number(payment.amount) !== Number(order.amount)) {
+        return res.status(400).json({ success: false, message: 'Razorpay payment amount does not match order amount' });
+      }
+      if (String(payment.currency || '').toUpperCase() !== String(order.currency || 'INR').toUpperCase()) {
+        return res.status(400).json({ success: false, message: 'Razorpay payment currency does not match order currency' });
+      }
+      if (order.notes?.enrollmentFeeId && String(order.notes.enrollmentFeeId) !== String(snapPre._id)) {
+        return res.status(403).json({ success: false, message: 'Razorpay order does not belong to this enrollment' });
+      }
+      if (order.notes?.studentId && String(order.notes.studentId) !== String(snapPre.student)) {
+        return res.status(403).json({ success: false, message: 'Razorpay order does not belong to this student' });
+      }
+    }
+    const amountPaid = Math.round(Number(payment.amount || 0) / 100);
+    const summaryPre = await computeEnrollmentSummaryData(snapPre._id);
+    if (!Number.isFinite(amountPaid) || amountPaid <= 0 || (summaryPre && amountPaid > summaryPre.outstandingBalance)) {
+      return res.status(400).json({
+        success: false,
+        message: `Payment amount ₹${amountPaid} exceeds outstanding balance ₹${summaryPre?.outstandingBalance ?? 0}.`,
+      });
+    }
+
+    let createdEntry;
+    await session.withTransaction(async () => {
+      const snap = await EnrollmentFee.findById(enrollmentFeeId).session(session).lean();
+      if (!snap || String(snap.student) !== String(req.user.id)) {
+        const err = new Error('Unauthorized enrollment');
+        err.statusCode = 403;
+        throw err;
+      }
+
+      const allocations = await allocateAmountToInstallments({
+        enrollmentFeeId: snap._id,
+        amount: amountPaid,
+        explicitAllocations: installmentId ? [{ installmentId, amount: amountPaid }] : null,
+        session,
+      });
+
+      const [entry] = await FeeLedger.create(
+        [
+          {
+            student: snap.student,
+            otrProfile: snap.otrProfile || null,
+            course: snap.course,
+            enrollmentFee: snap._id,
+            entryType: 'PAYMENT',
+            courseFee: snap.netCourseFee,
+            registrationFee: snap.registrationFee,
+            previouslyPaidRegistrationFee: snap.previouslyPaidRegistrationFee,
+            totalPayable: snap.originalTotalPayable,
+            amountPaid,
+            paymentMode: 'RAZORPAY',
+            transactionRef: razorpayPaymentId,
+            status: 'PAID',
+            installmentAllocations: allocations,
+            recordedBy: req.user.id,
+          },
+        ],
+        { session }
+      );
+      createdEntry = entry;
+    });
+
+    return res.status(201).json({ success: true, entry: createdEntry });
+  } catch (err) {
+    const isDuplicateTxRef =
+      err?.code === 11000 &&
+      (Boolean(err?.keyPattern?.transactionRef) || Boolean(err?.keyValue?.transactionRef));
+    if (isDuplicateTxRef) {
+      return res.status(409).json({ success: false, message: 'Payment already recorded' });
+    }
+    return next(err);
+  } finally {
+    await session.endSession();
   }
 }

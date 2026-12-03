@@ -271,7 +271,7 @@ router.post('/', async (req, res, next) => {
   }
 });
 
-router.get('/', authenticate, authorizeRoles('ADMIN', 'SUPER_ADMIN'), async (_req, res, next) => {
+router.get('/', authenticate, authorizeRoles('ADMIN', 'SUPER_ADMIN', 'HR'), async (_req, res, next) => {
   try {
     const registrations = await TrainingRegistration.find().sort({ createdAt: -1 }).lean();
     return res.status(200).json({
