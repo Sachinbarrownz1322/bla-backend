@@ -255,7 +255,7 @@ export async function sendPasswordResetEmail({ to, toName, otp, expiryMinutes = 
   return sendEmail({ to, toName, subject: 'Password Reset Request — BLA', text, html }, transportOverride);
 }
 
-export async function sendRegistrationConfirmationEmail({ to, toName, otrNumber, courseName, paymentStatus, loginUrl }, transportOverride = null) {
+export async function sendRegistrationConfirmationEmail({ to, toName, otrNumber, courseName, feeType = 'Registration Fee', paymentStatus, loginUrl }, transportOverride = null) {
   const html = renderBlaEmailLayout({
     heading: 'Registration Confirmed',
     bodyHtml: `
@@ -263,6 +263,7 @@ export async function sendRegistrationConfirmationEmail({ to, toName, otrNumber,
       <p style="font-size:14px;">Your registration is confirmed.</p>
       <p style="font-size:13px;"><strong>OTR Number:</strong> ${escapeHtml(otrNumber)}</p>
       ${courseName ? `<p style="font-size:13px;"><strong>Program:</strong> ${escapeHtml(courseName)}</p>` : ''}
+      ${feeType ? `<p style="font-size:13px;"><strong>Fee Type:</strong> ${escapeHtml(feeType)}</p>` : ''}
       ${paymentStatus ? `<p style="font-size:13px;"><strong>Payment Status:</strong> ${escapeHtml(paymentStatus)}</p>` : ''}
       ${loginUrl ? `<p style="margin-top:16px;"><a href="${escapeHtml(loginUrl)}" style="background:#2E3192;color:#FFFFFF;padding:10px 18px;border-radius:8px;text-decoration:none;font-size:13px;font-weight:700;">Open Student Portal</a></p>` : ''}
     `,

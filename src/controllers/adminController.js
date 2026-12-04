@@ -148,7 +148,7 @@ export async function listUsers(req, res, next) {
     }
     const [users, adminCount] = await Promise.all([
       User.find(filter)
-        .select('-passwordHash')
+        .select('-passwordHash -sessionVersion')
         .populate('otrProfile', 'otrNumber status')
         .sort({ createdAt: -1 })
         .lean(),

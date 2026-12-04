@@ -25,6 +25,8 @@ export async function listResults(req, res, next) {
 
     if (req.user.roleName === 'STUDENT') {
       filter.student = req.user.id;
+      const enabledAssessmentIds = await Assessment.find({ isEnabled: { $ne: false } }).select('_id').lean();
+      filter.assessment = { $in: enabledAssessmentIds.map((assessment) => assessment._id) };
     } else if (req.user.roleName === 'TRAINER') {
       const trainerBatches = await Batch.find({
         $or: [{ trainer: req.user.id }, { coTrainers: req.user.id }],
@@ -35,6 +37,7 @@ export async function listResults(req, res, next) {
       const courseIds = trainerBatches.map((b) => b.course);
 
       const allowedAssessments = await Assessment.find({
+        isEnabled: { $ne: false },
         $or: [
           { createdBy: req.user.id },
           { batch: { $in: batchIds } },

@@ -73,6 +73,20 @@ export const addQuestionsSchema = z.object({
   questions: z.array(questionItemSchema).min(1, 'At least one question is required').max(100),
 });
 
+export const updateQuestionSchema = z.object({
+  questionText: z.string().trim().min(3).max(2000).optional(),
+  codeSnippet: z.string().max(4000).optional(),
+  options: z.array(z.object({
+    optionKey: z.enum(['A', 'B', 'C', 'D']),
+    optionText: z.string().trim().min(1).max(500),
+  })).min(2).max(4).optional(),
+  correctOption: z.enum(['A', 'B', 'C', 'D']).optional(),
+  marks: z.coerce.number().min(0.5).max(100).optional(),
+  explanation: z.string().trim().max(1000).optional(),
+  difficulty: z.enum(['EASY', 'MEDIUM', 'HARD']).optional(),
+  order: z.coerce.number().int().min(0).optional(),
+}).refine((value) => Object.keys(value).length > 0, 'At least one field is required');
+
 export const saveAnswerSchema = z.object({
   questionId: objectIdSchema,
   selectedOption: z.enum(['A', 'B', 'C', 'D']).nullable(),
@@ -94,4 +108,8 @@ export const submitAssessmentSchema = z.object({
     )
     .optional(),
   autoSubmitted: z.boolean().optional().default(false),
+});
+
+export const availabilitySchema = z.object({
+  isEnabled: z.boolean(),
 });

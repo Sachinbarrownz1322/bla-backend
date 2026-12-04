@@ -8,6 +8,7 @@ const strongPassword = z
 export const loginSchema = z.object({
   email: z.string().trim().email('Please provide a valid email address').toLowerCase(),
   password: z.string().min(1, 'Password is required'),
+  loginPortal: z.enum(['STUDENT', 'STAFF'], { required_error: 'loginPortal is required' }),
 });
 
 export const changePasswordSchema = z.object({

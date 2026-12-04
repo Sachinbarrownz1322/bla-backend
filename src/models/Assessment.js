@@ -90,6 +90,24 @@ const AssessmentSchema = new mongoose.Schema(
       ref: "User",
       required: true,
     },
+    isEnabled: {
+      type: Boolean,
+      default: true,
+      index: true,
+    },
+    shareTokenHash: {
+      type: String,
+      default: null,
+      select: false,
+    },
+    shareTokenActive: {
+      type: Boolean,
+      default: false,
+    },
+    shareTokenCreatedAt: {
+      type: Date,
+      default: null,
+    },
   },
   {
     timestamps: true,
@@ -99,6 +117,7 @@ const AssessmentSchema = new mongoose.Schema(
 
 AssessmentSchema.index({ course: 1, status: 1 });
 AssessmentSchema.index({ batch: 1 });
+AssessmentSchema.index({ shareTokenHash: 1 }, { unique: true, sparse: true });
 
 export const Assessment = mongoose.models.Assessment || mongoose.model("Assessment", AssessmentSchema);
 export default Assessment;

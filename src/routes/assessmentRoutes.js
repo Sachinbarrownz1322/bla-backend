@@ -7,11 +7,17 @@ import {
   getAssessmentDetails,
   addQuestions,
   deleteQuestion,
+  updateQuestion,
   startAssessment,
   saveAnswer,
   logProctorEvent,
   submitAssessment,
   getAssessmentSubmissions,
+  getAssessmentByShareToken,
+  generateAssessmentShareLink,
+  revokeAssessmentShareLink,
+  setAssessmentAvailability,
+  startAssessmentByShareToken,
 } from '../controllers/assessmentController.js';
 import {
   createAssessmentSchema,
@@ -20,6 +26,8 @@ import {
   saveAnswerSchema,
   proctorFlagSchema,
   submitAssessmentSchema,
+  updateQuestionSchema,
+  availabilitySchema,
 } from '../validators/assessmentValidators.js';
 import { authenticate } from '../middleware/auth.js';
 import { authorizeRoles } from '../middleware/rbac.js';
@@ -27,7 +35,12 @@ import { validateBody } from '../middleware/validate.js';
 
 const router = Router();
 
+// Share-link resolution is public, but starting/submitting remains authenticated.
+router.get('/share/:token', getAssessmentByShareToken);
+
 router.use(authenticate);
+
+router.post('/share/:token/start', authorizeRoles('STUDENT'), startAssessmentByShareToken);
 
 // Shared listing & details (role-scoped inside controller)
 router.get('/', listAssessments);
@@ -47,6 +60,22 @@ router.patch(
   validateBody(updateAssessmentSchema),
   updateAssessment
 );
+router.patch(
+  '/:id/availability',
+  authorizeRoles('ADMIN', 'SUPER_ADMIN'),
+  validateBody(availabilitySchema),
+  setAssessmentAvailability
+);
+router.post(
+  '/:id/share-link',
+  authorizeRoles('ADMIN', 'SUPER_ADMIN'),
+  generateAssessmentShareLink
+);
+router.delete(
+  '/:id/share-link',
+  authorizeRoles('ADMIN', 'SUPER_ADMIN'),
+  revokeAssessmentShareLink
+);
 router.post(
   '/:id/questions',
   authorizeRoles('ADMIN', 'SUPER_ADMIN', 'TRAINER'),
@@ -57,6 +86,12 @@ router.delete(
   '/:id/questions/:questionId',
   authorizeRoles('ADMIN', 'SUPER_ADMIN', 'TRAINER'),
   deleteQuestion
+);
+router.patch(
+  '/:id/questions/:questionId',
+  authorizeRoles('ADMIN', 'SUPER_ADMIN', 'TRAINER'),
+  validateBody(updateQuestionSchema),
+  updateQuestion
 );
 router.get(
   '/:id/submissions',

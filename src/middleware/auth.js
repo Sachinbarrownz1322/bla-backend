@@ -22,6 +22,7 @@ export async function authenticate(req, res, next) {
     }
 
     const user = await User.findById(decoded.userId)
+      .select('+sessionVersion')
       .populate('role', 'name displayName permissions isActive')
       .lean();
 
@@ -46,6 +47,14 @@ export async function authenticate(req, res, next) {
       });
     }
 
+    const tokenSessionVersion = Number.isInteger(decoded.sessionVersion) ? decoded.sessionVersion : 0;
+    if (tokenSessionVersion !== (user.sessionVersion || 0)) {
+      return res.status(401).json({
+        success: false,
+        message: 'Session expired due to password change. Please log in again.',
+      });
+    }
+
     // Invalidate tokens issued before the latest password change
     if (user.passwordChangedAt && decoded.iat) {
       const changedAtSeconds = Math.floor(new Date(user.passwordChangedAt).getTime() / 1000);
@@ -63,6 +72,7 @@ export async function authenticate(req, res, next) {
       name: user.name,
       email: user.email,
       phone: user.phone,
+      profilePhotoUrl: user.profilePhotoUrl || '',
       roleId: user.role?._id || user.role,
       roleName: user.role?.name || user.roleName,
       permissions: user.role?.permissions || [],

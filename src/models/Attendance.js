@@ -10,7 +10,7 @@ const AttendanceRecordSchema = new mongoose.Schema(
     otrProfile: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "OTRProfile",
-      required: true,
+      default: null,
     },
     status: {
       type: String,

@@ -15,11 +15,16 @@ import {
   getEnrollmentFinancialSummary,
   createEnrollmentRazorpayOrder,
   verifyEnrollmentRazorpayPayment,
+  createRegistrationRazorpayOrder,
+  verifyRegistrationRazorpayPayment,
+  verifyEnrollmentRazorpayWebhook,
+  getFeeReceipt,
 } from '../controllers/feeController.js';
 import { authenticate } from '../middleware/auth.js';
 import { authorizeRoles } from '../middleware/rbac.js';
 
 const router = Router();
+router.post('/payments/razorpay/webhook', verifyEnrollmentRazorpayWebhook);
 router.use(authenticate);
 
 router.get('/quote', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR', 'STUDENT'), getFeeQuote);
@@ -36,6 +41,9 @@ router.post('/enrollments/:id/installments', authorizeRoles('SUPER_ADMIN', 'ADMI
 router.patch('/installments/:installmentId/reschedule', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR'), rescheduleInstallment);
 router.post('/payments/razorpay/order', authorizeRoles('STUDENT'), createEnrollmentRazorpayOrder);
 router.post('/payments/razorpay/verify', authorizeRoles('STUDENT'), verifyEnrollmentRazorpayPayment);
+router.post('/registration/razorpay/order', authorizeRoles('STUDENT'), createRegistrationRazorpayOrder);
+router.post('/registration/razorpay/verify', authorizeRoles('STUDENT'), verifyRegistrationRazorpayPayment);
+router.get('/receipt/:ledgerId', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR', 'STUDENT'), getFeeReceipt);
 router.get('/me', authorizeRoles('STUDENT', 'ADMIN', 'SUPER_ADMIN'), getStudentFeeHistory);
 router.get('/student/:studentId', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR'), getStudentFeeHistory);
 

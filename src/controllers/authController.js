@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { User } from '../models/User.js';
+import { OTRProfile } from '../models/OTRProfile.js';
 import { PasswordResetToken } from '../models/PasswordResetToken.js';
 import { comparePassword, hashPassword } from '../utils/password.js';
 import { clearAuthCookie, getTokenFromRequest, setAuthCookie, signAuthToken, verifyAuthToken } from '../utils/jwt.js';
@@ -11,10 +12,10 @@ const LOCK_DURATION_MS = 15 * 60 * 1000;
 
 export async function login(req, res, next) {
   try {
-    const { email, password } = req.body;
+    const { email, password, loginPortal } = req.body;
 
     const user = await User.findOne({ email })
-      .select('+passwordHash')
+      .select('+passwordHash +sessionVersion')
       .populate('role', 'name displayName permissions isActive');
 
     if (!user) {
@@ -36,6 +37,20 @@ export async function login(req, res, next) {
       return res.status(403).json({
         success: false,
         message: 'Account is disabled. Please contact administration.',
+      });
+    }
+
+    const resolvedRole = user.role?.name || user.roleName;
+    if (loginPortal === 'STUDENT' && resolvedRole !== 'STUDENT') {
+      return res.status(403).json({
+        success: false,
+        message: 'Staff and Admin accounts must sign in using BLA Login.',
+      });
+    }
+    if (loginPortal === 'STAFF' && resolvedRole === 'STUDENT') {
+      return res.status(403).json({
+        success: false,
+        message: 'Student accounts must sign in using Student Login.',
       });
     }
 
@@ -82,6 +97,7 @@ export async function login(req, res, next) {
     const token = signAuthToken({
       userId: String(user._id),
       role: roleName,
+      sessionVersion: user.sessionVersion || 0,
     });
 
     setAuthCookie(res, token);
@@ -143,17 +159,25 @@ export async function logout(req, res, next) {
   }
 }
 
-export async function getMe(req, res) {
-  return res.status(200).json({
-    success: true,
-    user: req.user,
-  });
+export async function getMe(req, res, next) {
+  try {
+    let user = req.user;
+    if (user.roleName === 'STUDENT' && !user.profilePhotoUrl && user.otrProfile) {
+      const otrProfile = await OTRProfile.findById(user.otrProfile).select('photoUrl').lean();
+      if (otrProfile?.photoUrl) {
+        user = { ...user, profilePhotoUrl: otrProfile.photoUrl };
+      }
+    }
+    return res.status(200).json({ success: true, user });
+  } catch (err) {
+    return next(err);
+  }
 }
 
 export async function changePassword(req, res, next) {
   try {
     const { currentPassword, newPassword } = req.body;
-    const user = await User.findById(req.user.id).select('+passwordHash');
+    const user = await User.findById(req.user.id).select('+passwordHash +sessionVersion');
 
     if (!user) {
       return res.status(404).json({
@@ -172,11 +196,13 @@ export async function changePassword(req, res, next) {
 
     user.passwordHash = await hashPassword(newPassword);
     user.passwordChangedAt = new Date();
+    user.sessionVersion = (user.sessionVersion || 0) + 1;
     await user.save();
 
     const token = signAuthToken({
       userId: String(user._id),
       role: req.user.roleName,
+      sessionVersion: user.sessionVersion,
     });
     setAuthCookie(res, token);
 
@@ -256,7 +282,7 @@ export async function forgotPassword(req, res, next) {
 export async function resetPassword(req, res, next) {
   try {
     const { email, otp, newPassword } = req.body;
-    const user = await User.findOne({ email });
+    const user = await User.findOne({ email }).select('+sessionVersion');
     if (!user || !user.isActive) {
       return res.status(400).json({
         success: false,
@@ -282,6 +308,7 @@ export async function resetPassword(req, res, next) {
 
     user.passwordHash = await hashPassword(newPassword);
     user.passwordChangedAt = new Date();
+    user.sessionVersion = (user.sessionVersion || 0) + 1;
     user.failedLoginAttempts = 0;
     user.lockUntil = null;
     await user.save();

@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import crypto from 'crypto';
 import { Assessment } from '../models/Assessment.js';
 import { Question } from '../models/Question.js';
 import { TestSubmission } from '../models/TestSubmission.js';
@@ -105,6 +106,68 @@ function getRemainingSeconds(submission, assessment) {
   return Math.max(0, Math.floor((durationMs - elapsedMs) / 1000));
 }
 
+function isAssessmentWindowClosed(assessment, now = new Date()) {
+  if (assessment.endTime && now > new Date(assessment.endTime)) return true;
+  return false;
+}
+
+function hashShareToken(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+
+export async function getAssessmentByShareToken(req, res, next) {
+  try {
+    const token = String(req.params.token || '').trim();
+    if (!/^[A-Za-z0-9_-]{32,128}$/.test(token)) {
+      return res.status(404).json({ success: false, message: 'Invalid assessment link' });
+    }
+
+    const assessment = await Assessment.findOne({
+      shareTokenHash: hashShareToken(token),
+      shareTokenActive: true,
+    })
+      .select('+shareTokenHash')
+      .populate('course', 'title code')
+      .populate('batch', 'name code')
+      .lean();
+
+    if (!assessment) {
+      return res.status(404).json({ success: false, message: 'This assessment link is invalid or has been revoked' });
+    }
+
+    if (!assessment.isEnabled) {
+      return res.status(410).json({ success: false, code: 'ASSESSMENT_DISABLED', message: 'This assessment is temporarily unavailable' });
+    }
+
+    const questions = await Question.find({ assessment: assessment._id })
+      .select('questionText codeSnippet options marks difficulty order')
+      .sort({ order: 1, createdAt: 1 })
+      .lean();
+
+    return res.status(200).json({
+      success: true,
+      assessment: {
+        _id: assessment._id,
+        title: assessment.title,
+        code: assessment.code,
+        description: assessment.description,
+        durationMinutes: assessment.durationMinutes,
+        totalMarks: assessment.totalMarks,
+        passingPercentage: assessment.passingPercentage,
+        instructions: assessment.instructions,
+        startTime: assessment.startTime,
+        endTime: assessment.endTime,
+        status: assessment.status,
+        course: assessment.course,
+        batch: assessment.batch,
+      },
+      questions,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
 export async function listAssessments(req, res, next) {
   try {
     const { courseId, batchId, status } = req.query;
@@ -114,6 +177,7 @@ export async function listAssessments(req, res, next) {
     if (status) filter.status = String(status).toUpperCase();
 
     if (req.user.roleName === 'TRAINER') {
+      filter.isEnabled = { $ne: false };
       const trainerBatches = await Batch.find({
         $or: [{ trainer: req.user.id }, { coTrainers: req.user.id }],
       })
@@ -127,6 +191,7 @@ export async function listAssessments(req, res, next) {
         { course: { $in: courseIds }, batch: null },
       ];
     } else if (req.user.roleName === 'STUDENT') {
+      filter.isEnabled = { $ne: false };
       const studentBatches = await Batch.find({ 'students.student': req.user.id })
         .select('_id course')
         .lean();
@@ -172,6 +237,98 @@ export async function listAssessments(req, res, next) {
     }));
 
     return res.status(200).json({ success: true, assessments: enriched });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function generateAssessmentShareLink(req, res, next) {
+  try {
+    const assessment = await Assessment.findById(req.params.id);
+    if (!assessment) {
+      return res.status(404).json({ success: false, message: 'Assessment not found' });
+    }
+
+    const token = crypto.randomBytes(32).toString('base64url');
+    assessment.shareTokenHash = hashShareToken(token);
+    assessment.shareTokenActive = true;
+    assessment.shareTokenCreatedAt = new Date();
+    await assessment.save();
+
+    await logAudit({
+      req,
+      actor: req.user.id,
+      actorEmail: req.user.email,
+      role: req.user.roleName,
+      action: 'ASSESSMENT_SHARE_LINK_GENERATED',
+      targetCollection: 'assessments',
+      targetId: assessment._id,
+      details: { code: assessment.code, tokenRegenerated: true },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: 'Secure share link generated',
+      token,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function revokeAssessmentShareLink(req, res, next) {
+  try {
+    const assessment = await Assessment.findById(req.params.id);
+    if (!assessment) {
+      return res.status(404).json({ success: false, message: 'Assessment not found' });
+    }
+
+    assessment.shareTokenActive = false;
+    await assessment.save();
+
+    await logAudit({
+      req,
+      actor: req.user.id,
+      actorEmail: req.user.email,
+      role: req.user.roleName,
+      action: 'ASSESSMENT_SHARE_LINK_REVOKED',
+      targetCollection: 'assessments',
+      targetId: assessment._id,
+      details: { code: assessment.code },
+    });
+
+    return res.status(200).json({ success: true, message: 'Share link revoked' });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function setAssessmentAvailability(req, res, next) {
+  try {
+    const assessment = await Assessment.findById(req.params.id);
+    if (!assessment) {
+      return res.status(404).json({ success: false, message: 'Assessment not found' });
+    }
+
+    assessment.isEnabled = req.body.isEnabled;
+    await assessment.save();
+
+    await logAudit({
+      req,
+      actor: req.user.id,
+      actorEmail: req.user.email,
+      role: req.user.roleName,
+      action: assessment.isEnabled ? 'ASSESSMENT_ENABLED' : 'ASSESSMENT_DISABLED',
+      targetCollection: 'assessments',
+      targetId: assessment._id,
+      details: { code: assessment.code, isEnabled: assessment.isEnabled },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: assessment.isEnabled ? 'Assessment enabled' : 'Assessment disabled',
+      isEnabled: assessment.isEnabled,
+    });
   } catch (err) {
     return next(err);
   }
@@ -231,6 +388,17 @@ export async function createAssessment(req, res, next) {
       return res.status(409).json({ success: false, message: 'Assessment code already exists' });
     }
 
+    if (status === 'LIVE') {
+      return res.status(400).json({
+        success: false,
+        message: 'Assessment must be created as DRAFT or SCHEDULED and published after questions are added',
+      });
+    }
+
+    if (startTime && endTime && new Date(startTime) > new Date(endTime)) {
+      return res.status(400).json({ success: false, message: 'Assessment start time must be before end time' });
+    }
+
     const assessment = await Assessment.create({
       title,
       code,
@@ -258,7 +426,7 @@ export async function createAssessment(req, res, next) {
       action: 'ASSESSMENT_CREATED',
       targetCollection: 'assessments',
       targetId: assessment._id,
-      details: { code: assessment.code, course: course.code, status: assessment.status },
+      details: { code: assessment.code, course: course?.code || courseName || '', status: assessment.status },
     });
 
     return res.status(201).json({
@@ -276,6 +444,10 @@ export async function updateAssessment(req, res, next) {
     const assessment = await Assessment.findById(req.params.id);
     if (!assessment) {
       return res.status(404).json({ success: false, message: 'Assessment not found' });
+    }
+
+    if (assessment.isEnabled === false && req.user.roleName === 'TRAINER') {
+      return res.status(403).json({ success: false, message: 'This assessment is disabled and unavailable to trainers' });
     }
 
     if (req.user.roleName === 'TRAINER' && !(await canTrainerManageAssessment(req.user.id, assessment))) {
@@ -297,12 +469,37 @@ export async function updateAssessment(req, res, next) {
         assessment[field] = req.body[field];
       }
     }
-    if (req.body.batchId !== undefined) assessment.batch = req.body.batchId;
+    if (req.body.batchId !== undefined) {
+      if (req.body.batchId) {
+        const batch = await Batch.findById(req.body.batchId).lean();
+        if (!batch) {
+          return res.status(404).json({ success: false, message: 'Batch not found' });
+        }
+        if (assessment.course && String(batch.course) !== String(assessment.course)) {
+          return res.status(400).json({ success: false, message: 'Batch does not belong to this assessment course' });
+        }
+        if (req.user.roleName === 'TRAINER' && !isTrainerAssignedToBatch(batch, req.user.id)) {
+          return res.status(403).json({ success: false, message: 'You are not assigned to this batch' });
+        }
+      }
+      assessment.batch = req.body.batchId;
+    }
     if (req.body.startTime !== undefined) {
       assessment.startTime = req.body.startTime ? new Date(req.body.startTime) : null;
     }
     if (req.body.endTime !== undefined) {
       assessment.endTime = req.body.endTime ? new Date(req.body.endTime) : null;
+    }
+
+    if (assessment.startTime && assessment.endTime && assessment.startTime > assessment.endTime) {
+      return res.status(400).json({ success: false, message: 'Assessment start time must be before end time' });
+    }
+
+    if (assessment.status === 'LIVE') {
+      const questionCount = await Question.countDocuments({ assessment: assessment._id });
+      if (questionCount === 0) {
+        return res.status(400).json({ success: false, message: 'Add at least one question before publishing' });
+      }
     }
 
     await assessment.save();
@@ -330,6 +527,28 @@ export async function updateAssessment(req, res, next) {
 
 export async function deleteAssessment(req, res, next) {
   try {
+    const assessment = await Assessment.findById(req.params.id);
+    if (!assessment) {
+      return res.status(404).json({ success: false, message: 'Assessment not found' });
+    }
+
+    if (assessment.isEnabled === false && req.user.roleName === 'TRAINER') {
+      return res.status(403).json({ success: false, message: 'This assessment is disabled and unavailable to trainers' });
+    }
+
+    if (req.user.roleName === 'TRAINER' && !(await canTrainerManageAssessment(req.user.id, assessment))) {
+      return res.status(403).json({ success: false, message: 'Access denied to this assessment' });
+    }
+
+    const submissionCount = await TestSubmission.countDocuments({ assessment: assessment._id });
+    if (submissionCount > 0) {
+      return res.status(409).json({
+        success: false,
+        message: 'Cannot delete an assessment after student attempts have started',
+      });
+    }
+
+    await Question.deleteMany({ assessment: assessment._id });
     const deleted = await Assessment.findByIdAndDelete(req.params.id);
     if (!deleted) {
       return res.status(404).json({ success: false, message: 'Assessment not found' });
@@ -353,6 +572,15 @@ export async function getAssessmentDetails(req, res, next) {
 
     if (!assessment) {
       return res.status(404).json({ success: false, message: 'Assessment not found' });
+    }
+
+    if (assessment.isEnabled === false) {
+      if (req.user.roleName === 'STUDENT') {
+        return res.status(410).json({ success: false, code: 'ASSESSMENT_DISABLED', message: 'This assessment is temporarily unavailable' });
+      }
+      if (req.user.roleName === 'TRAINER') {
+        return res.status(403).json({ success: false, message: 'This assessment is disabled and unavailable to trainers' });
+      }
     }
 
     if (req.user.roleName === 'TRAINER' && !(await canTrainerManageAssessment(req.user.id, assessment))) {
@@ -395,6 +623,10 @@ export async function addQuestions(req, res, next) {
     const assessment = await Assessment.findById(req.params.id);
     if (!assessment) {
       return res.status(404).json({ success: false, message: 'Assessment not found' });
+    }
+
+    if (assessment.isEnabled === false && req.user.roleName === 'TRAINER') {
+      return res.status(403).json({ success: false, message: 'This assessment is disabled and unavailable to trainers' });
     }
 
     if (req.user.roleName === 'TRAINER' && !(await canTrainerManageAssessment(req.user.id, assessment))) {
@@ -444,6 +676,10 @@ export async function deleteQuestion(req, res, next) {
       return res.status(404).json({ success: false, message: 'Assessment not found' });
     }
 
+    if (assessment.isEnabled === false && req.user.roleName === 'TRAINER') {
+      return res.status(403).json({ success: false, message: 'This assessment is disabled and unavailable to trainers' });
+    }
+
     if (req.user.roleName === 'TRAINER' && !(await canTrainerManageAssessment(req.user.id, assessment))) {
       return res.status(403).json({ success: false, message: 'Access denied' });
     }
@@ -471,6 +707,89 @@ export async function deleteQuestion(req, res, next) {
   }
 }
 
+export async function updateQuestion(req, res, next) {
+  try {
+    const assessment = await Assessment.findById(req.params.id);
+    if (!assessment) {
+      return res.status(404).json({ success: false, message: 'Assessment not found' });
+    }
+
+    if (assessment.isEnabled === false && req.user.roleName === 'TRAINER') {
+      return res.status(403).json({ success: false, message: 'This assessment is disabled and unavailable to trainers' });
+    }
+
+    if (req.user.roleName === 'TRAINER' && !(await canTrainerManageAssessment(req.user.id, assessment))) {
+      return res.status(403).json({ success: false, message: 'Access denied' });
+    }
+
+    const submissionCount = await TestSubmission.countDocuments({ assessment: assessment._id });
+    if (submissionCount > 0) {
+      return res.status(409).json({
+        success: false,
+        message: 'Cannot edit questions after student attempts have started',
+      });
+    }
+
+    if (req.body.options) {
+      const keys = req.body.options.map((option) => option.optionKey);
+      if (new Set(keys).size !== keys.length) {
+        return res.status(400).json({ success: false, message: 'Option keys must be unique' });
+      }
+    }
+
+    const question = await Question.findOneAndUpdate(
+      { _id: req.params.questionId, assessment: assessment._id },
+      { $set: req.body },
+      { new: true, runValidators: true }
+    ).select('+correctOption +explanation');
+
+    if (!question) {
+      return res.status(404).json({ success: false, message: 'Question not found' });
+    }
+
+    await logAudit({
+      req,
+      actor: req.user.id,
+      actorEmail: req.user.email,
+      role: req.user.roleName,
+      action: 'QUESTION_UPDATED',
+      targetCollection: 'questions',
+      targetId: question._id,
+      details: { assessmentId: assessment._id, assessmentCode: assessment.code },
+    });
+
+    return res.status(200).json({ success: true, message: 'Question updated', question });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function startAssessmentByShareToken(req, res, next) {
+  try {
+    const token = String(req.params.token || '').trim();
+    if (!/^[A-Za-z0-9_-]{32,128}$/.test(token)) {
+      return res.status(404).json({ success: false, message: 'Invalid assessment link' });
+    }
+
+    const assessment = await Assessment.findOne({
+      shareTokenHash: hashShareToken(token),
+      shareTokenActive: true,
+    }).select('_id isEnabled').lean();
+
+    if (!assessment) {
+      return res.status(404).json({ success: false, message: 'This assessment link is invalid or has been revoked' });
+    }
+    if (!assessment.isEnabled) {
+      return res.status(410).json({ success: false, code: 'ASSESSMENT_DISABLED', message: 'This assessment is temporarily unavailable' });
+    }
+
+    req.params.id = String(assessment._id);
+    return startAssessment(req, res, next);
+  } catch (err) {
+    return next(err);
+  }
+}
+
 export async function startAssessment(req, res, next) {
   try {
     const assessment = await Assessment.findById(req.params.id)
@@ -481,12 +800,32 @@ export async function startAssessment(req, res, next) {
       return res.status(404).json({ success: false, message: 'Assessment not found' });
     }
 
+    if (assessment.isEnabled === false) {
+      return res.status(410).json({
+        success: false,
+        code: 'ASSESSMENT_DISABLED',
+        message: 'This assessment is currently disabled',
+      });
+    }
+
     // Verify student enrollment
     const enrollmentQuery = assessment.batch
-      ? { _id: assessment.batch._id, 'students.student': req.user.id }
-      : { course: assessment.course._id, 'students.student': req.user.id };
+      ? {
+          _id: assessment.batch._id,
+          students: {
+            $elemMatch: { student: req.user.id, status: 'ACTIVE' },
+          },
+        }
+      : assessment.course
+        ? {
+            course: assessment.course._id,
+            students: {
+              $elemMatch: { student: req.user.id, status: 'ACTIVE' },
+            },
+          }
+        : null;
 
-    const enrolledBatch = await Batch.findOne(enrollmentQuery).lean();
+    const enrolledBatch = enrollmentQuery ? await Batch.findOne(enrollmentQuery).lean() : null;
     if (!enrolledBatch && req.user.roleName === 'STUDENT') {
       return res.status(403).json({
         success: false,
@@ -623,6 +962,22 @@ export async function saveAnswer(req, res, next) {
       return res.status(404).json({ success: false, message: 'Assessment not found' });
     }
 
+    if (assessment.isEnabled === false) {
+      return res.status(410).json({
+        success: false,
+        code: 'ASSESSMENT_DISABLED',
+        message: 'This assessment is currently disabled',
+      });
+    }
+
+    if (assessment.status !== 'LIVE') {
+      return res.status(400).json({ success: false, message: `Assessment is currently ${assessment.status}` });
+    }
+
+    if (isAssessmentWindowClosed(assessment)) {
+      return res.status(400).json({ success: false, message: 'Assessment window has closed' });
+    }
+
     const submission = await TestSubmission.findOne({
       assessment: assessment._id,
       student: req.user.id,
@@ -639,6 +994,11 @@ export async function saveAnswer(req, res, next) {
         message: 'Time expired. Assessment auto-submitted.',
         autoSubmitted: true,
       });
+    }
+
+    const question = await Question.exists({ _id: questionId, assessment: assessment._id });
+    if (!question) {
+      return res.status(400).json({ success: false, message: 'Question does not belong to this assessment' });
     }
 
     const idx = submission.answers.findIndex((a) => String(a.question) === String(questionId));
@@ -666,6 +1026,14 @@ export async function saveAnswer(req, res, next) {
 export async function logProctorEvent(req, res, next) {
   try {
     const { type } = req.body;
+    const assessment = await Assessment.findById(req.params.id).select('isEnabled').lean();
+    if (assessment?.isEnabled === false) {
+      return res.status(410).json({
+        success: false,
+        code: 'ASSESSMENT_DISABLED',
+        message: 'This assessment is currently disabled',
+      });
+    }
     const submission = await TestSubmission.findOne({
       assessment: req.params.id,
       student: req.user.id,
@@ -700,6 +1068,14 @@ export async function submitAssessment(req, res, next) {
       return res.status(404).json({ success: false, message: 'Assessment not found' });
     }
 
+    if (assessment.isEnabled === false) {
+      return res.status(410).json({
+        success: false,
+        code: 'ASSESSMENT_DISABLED',
+        message: 'This assessment is currently disabled',
+      });
+    }
+
     let finalSubmission = null;
     let alreadySubmitted = false;
 
@@ -722,9 +1098,23 @@ export async function submitAssessment(req, res, next) {
       }
 
       const isTimeUp = getRemainingSeconds(submission, assessment) <= 0;
+      const isWindowClosed = isAssessmentWindowClosed(assessment);
 
       // Only merge final payload answers if time has NOT expired
-      if (!isTimeUp && Array.isArray(req.body.answers)) {
+      if (!isTimeUp && !isWindowClosed && Array.isArray(req.body.answers)) {
+        const incomingQuestionIds = req.body.answers.map((answer) => String(answer.questionId));
+        const validQuestions = await Question.find({
+          _id: { $in: incomingQuestionIds },
+          assessment: assessment._id,
+        }).select('_id').lean();
+        const validQuestionIds = new Set(validQuestions.map((question) => String(question._id)));
+        const hasInvalidQuestion = incomingQuestionIds.some((questionId) => !validQuestionIds.has(questionId));
+        if (hasInvalidQuestion) {
+          const err = new Error('One or more answers reference a question outside this assessment');
+          err.statusCode = 400;
+          throw err;
+        }
+
         const answerMap = new Map(submission.answers.map((a) => [String(a.question), a]));
         for (const incoming of req.body.answers) {
           answerMap.set(String(incoming.questionId), {
@@ -739,7 +1129,7 @@ export async function submitAssessment(req, res, next) {
       finalSubmission = await finalizeAndGradeSubmission(
         submission,
         assessment,
-        Boolean(req.body.autoSubmitted || isTimeUp),
+        Boolean(req.body.autoSubmitted || isTimeUp || isWindowClosed),
         session
       );
     });
@@ -808,6 +1198,10 @@ export async function getAssessmentSubmissions(req, res, next) {
     const assessment = await Assessment.findById(req.params.id).lean();
     if (!assessment) {
       return res.status(404).json({ success: false, message: 'Assessment not found' });
+    }
+
+    if (assessment.isEnabled === false && req.user.roleName === 'TRAINER') {
+      return res.status(403).json({ success: false, message: 'This assessment is disabled and unavailable to trainers' });
     }
 
     if (req.user.roleName === 'TRAINER' && !(await canTrainerManageAssessment(req.user.id, assessment))) {

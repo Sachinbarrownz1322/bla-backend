@@ -1305,6 +1305,328 @@ export async function createEnrollmentRazorpayOrder(req, res, next) {
   }
 }
 
+export async function createRegistrationRazorpayOrder(req, res, next) {
+  try {
+    const [student, hasEnrollment] = await Promise.all([
+      User.findById(req.user.id).select('registrationFeePaid').lean(),
+      EnrollmentFee.exists({ student: req.user.id, status: { $in: ['ACTIVE', 'COMPLETED'] } }),
+    ]);
+    if (!student) return res.status(404).json({ success: false, message: 'Student not found' });
+    if (student.registrationFeePaid) {
+      return res.status(409).json({ success: false, message: 'Registration fee is already paid.' });
+    }
+    if (!hasEnrollment) {
+      return res.status(403).json({ success: false, message: 'Registration fee can only be paid after batch allotment.' });
+    }
+    const { client, keyId } = getRazorpayClient();
+    const amountPaise = DEFAULT_REGISTRATION_FEE * 100;
+    const order = await client.orders.create({
+      amount: amountPaise,
+      currency: 'INR',
+      receipt: `reg_${String(req.user.id).slice(-8)}_${Date.now()}`,
+      notes: { studentId: String(req.user.id), purpose: 'REGISTRATION_FEE' },
+    });
+    return res.status(200).json({
+      success: true,
+      orderId: order.id,
+      amount: order.amount,
+      amountINR: DEFAULT_REGISTRATION_FEE,
+      currency: order.currency,
+      keyId,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function verifyRegistrationRazorpayPayment(req, res, next) {
+  const session = await mongoose.startSession();
+  try {
+    const { razorpayOrderId, razorpayPaymentId, razorpaySignature } = req.body;
+    if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
+      return res.status(400).json({ success: false, message: 'Missing Razorpay verification fields' });
+    }
+    const { client, keySecret } = getRazorpayClient();
+    const expectedSig = crypto.createHmac('sha256', keySecret).update(`${razorpayOrderId}|${razorpayPaymentId}`).digest('hex');
+    if (expectedSig !== razorpaySignature) {
+      return res.status(400).json({ success: false, message: 'Invalid Razorpay signature' });
+    }
+    const existing = await FeeLedger.findOne({ transactionRef: razorpayPaymentId }).lean();
+    if (existing) {
+      return res.status(409).json({ success: false, message: 'Payment already recorded', entry: existing });
+    }
+    const [student, hasEnrollment] = await Promise.all([
+      User.findById(req.user.id).select('registrationFeePaid').lean(),
+      EnrollmentFee.exists({ student: req.user.id, status: { $in: ['ACTIVE', 'COMPLETED'] } }),
+    ]);
+    if (!student) return res.status(404).json({ success: false, message: 'Student not found' });
+    if (student.registrationFeePaid) {
+      return res.status(409).json({ success: false, message: 'Registration fee is already paid.' });
+    }
+    if (!hasEnrollment) {
+      return res.status(403).json({ success: false, message: 'Registration fee can only be paid after batch allotment.' });
+    }
+    const [payment, order] = await Promise.all([
+      client.payments.fetch(razorpayPaymentId),
+      typeof client.orders?.fetch === 'function' ? client.orders.fetch(razorpayOrderId) : Promise.resolve(null),
+    ]);
+    const expectedPaise = DEFAULT_REGISTRATION_FEE * 100;
+    if (
+      !payment ||
+      (payment.id && payment.id !== razorpayPaymentId) ||
+      payment.order_id !== razorpayOrderId ||
+      payment.status !== 'captured' ||
+      Number(payment.amount) !== expectedPaise ||
+      String(payment.currency || '').toUpperCase() !== 'INR'
+    ) {
+      return res.status(400).json({ success: false, message: 'Razorpay registration payment not verified/captured' });
+    }
+    if (order) {
+      if (Number(order.amount) !== expectedPaise || (order.notes?.studentId && String(order.notes.studentId) !== String(req.user.id)) || (order.notes?.purpose && order.notes.purpose !== 'REGISTRATION_FEE')) {
+        return res.status(403).json({ success: false, message: 'Razorpay order mismatch' });
+      }
+    }
+    let createdEntry;
+    await session.withTransaction(async () => {
+      await User.updateOne(
+        { _id: req.user.id, registrationFeePaid: { $ne: true } },
+        { $set: { registrationFeePaid: true, registrationFeeAmount: DEFAULT_REGISTRATION_FEE, registrationFeePaidAt: new Date() } },
+        { session }
+      );
+      const [entry] = await FeeLedger.create(
+        [{
+          student: req.user.id,
+          entryType: 'PAYMENT',
+          courseTitle: 'Training Registration Fee',
+          courseFee: 0,
+          registrationFee: DEFAULT_REGISTRATION_FEE,
+          previouslyPaidRegistrationFee: 0,
+          totalPayable: DEFAULT_REGISTRATION_FEE,
+          amountPaid: DEFAULT_REGISTRATION_FEE,
+          paymentMode: 'RAZORPAY',
+          transactionRef: razorpayPaymentId,
+          status: 'PAID',
+          recordedBy: req.user.id,
+        }],
+        { session }
+      );
+      createdEntry = entry;
+    });
+    return res.status(201).json({ success: true, entry: createdEntry });
+  } catch (err) {
+    if (err?.code === 11000 && (err?.keyPattern?.transactionRef || err?.keyValue?.transactionRef)) {
+      return res.status(409).json({ success: false, message: 'Payment already recorded' });
+    }
+    return next(err);
+  } finally {
+    await session.endSession();
+  }
+}
+
+export async function verifyEnrollmentRazorpayWebhook(req, res, next) {
+  try {
+    const webhookSecret = (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim();
+    if (!webhookSecret) {
+      return res.status(503).json({ success: false, message: 'Razorpay webhook secret is not configured.' });
+    }
+    const signature = String(req.headers['x-razorpay-signature'] || '');
+    const rawPayload = Buffer.isBuffer(req.body) ? req.body : Buffer.from(JSON.stringify(req.body || {}));
+    const expected = crypto.createHmac('sha256', webhookSecret).update(rawPayload).digest('hex');
+    if (!signature || expected !== signature) {
+      return res.status(400).json({ success: false, message: 'Invalid webhook signature.' });
+    }
+
+    const event = Buffer.isBuffer(req.body) ? JSON.parse(rawPayload.toString('utf8')) : req.body;
+    const eventType = event?.event;
+    const paymentEntity = event?.payload?.payment?.entity;
+    const paymentId = paymentEntity?.id;
+    if (!paymentId) {
+      return res.status(200).json({ success: true, ignored: true });
+    }
+
+    const existing = await FeeLedger.findOne({ transactionRef: paymentId }).lean();
+    if (existing) {
+      return res.status(200).json({ success: true, duplicate: true });
+    }
+
+    if (eventType === 'payment.failed') {
+      return res.status(200).json({ success: true, acknowledged: 'payment.failed' });
+    }
+
+    if (eventType !== 'payment.captured') {
+      return res.status(200).json({ success: true, event: eventType, ignored: true });
+    }
+
+    if (paymentEntity.status !== 'captured' || String(paymentEntity.currency || '').toUpperCase() !== 'INR') {
+      return res.status(400).json({ success: false, message: 'Webhook payment is not captured in INR.' });
+    }
+
+    const notes = paymentEntity.notes || {};
+    const session = await mongoose.startSession();
+    try {
+      if (notes.purpose === 'REGISTRATION_FEE' && notes.studentId) {
+        if (Number(paymentEntity.amount) !== DEFAULT_REGISTRATION_FEE * 100) {
+          return res.status(400).json({ success: false, message: 'Invalid registration fee amount.' });
+        }
+        const [student, hasEnrollment] = await Promise.all([
+          User.findById(notes.studentId).select('registrationFeePaid').lean(),
+          EnrollmentFee.exists({ student: notes.studentId, status: { $in: ['ACTIVE', 'COMPLETED'] } }),
+        ]);
+        if (!student || !hasEnrollment) {
+          return res.status(400).json({ success: false, message: 'Student or batch allotment not found for registration fee.' });
+        }
+        if (student.registrationFeePaid) {
+          return res.status(200).json({ success: true, duplicate: true });
+        }
+        await session.withTransaction(async () => {
+          await User.updateOne(
+            { _id: notes.studentId, registrationFeePaid: { $ne: true } },
+            { $set: { registrationFeePaid: true, registrationFeeAmount: DEFAULT_REGISTRATION_FEE, registrationFeePaidAt: new Date() } },
+            { session }
+          );
+          await FeeLedger.create(
+            [{
+              student: notes.studentId,
+              entryType: 'PAYMENT',
+              courseTitle: 'Training Registration Fee',
+              courseFee: 0,
+              registrationFee: DEFAULT_REGISTRATION_FEE,
+              previouslyPaidRegistrationFee: 0,
+              totalPayable: DEFAULT_REGISTRATION_FEE,
+              amountPaid: DEFAULT_REGISTRATION_FEE,
+              paymentMode: 'RAZORPAY',
+              transactionRef: paymentId,
+              status: 'PAID',
+              recordedBy: notes.studentId,
+            }],
+            { session }
+          );
+        });
+        return res.status(200).json({ success: true, reconciled: 'REGISTRATION_FEE' });
+      }
+
+      if (notes.enrollmentFeeId) {
+        const snap = await EnrollmentFee.findById(notes.enrollmentFeeId).lean();
+        if (!snap) {
+          return res.status(400).json({ success: false, message: 'EnrollmentFee not found for webhook reconciliation.' });
+        }
+        const amountPaid = Math.round(Number(paymentEntity.amount || 0) / 100);
+        const summary = await computeEnrollmentSummaryData(snap._id);
+        if (!Number.isFinite(amountPaid) || amountPaid <= 0 || (summary && amountPaid > summary.outstandingBalance)) {
+          return res.status(400).json({ success: false, message: 'Webhook payment amount exceeds outstanding balance.' });
+        }
+        await session.withTransaction(async () => {
+          const allocations = await allocateAmountToInstallments({
+            enrollmentFeeId: snap._id,
+            amount: amountPaid,
+            explicitAllocations: notes.installmentId ? [{ installmentId: notes.installmentId, amount: amountPaid }] : null,
+            session,
+          });
+          await FeeLedger.create(
+            [{
+              student: snap.student,
+              otrProfile: snap.otrProfile || null,
+              course: snap.course,
+              enrollmentFee: snap._id,
+              entryType: 'PAYMENT',
+              courseTitle: snap.courseTitle,
+              courseFee: snap.netCourseFee,
+              registrationFee: snap.registrationFee,
+              previouslyPaidRegistrationFee: snap.previouslyPaidRegistrationFee,
+              totalPayable: snap.originalTotalPayable,
+              amountPaid,
+              paymentMode: 'RAZORPAY',
+              transactionRef: paymentId,
+              status: 'PAID',
+              installmentAllocations: allocations,
+              recordedBy: snap.student,
+            }],
+            { session }
+          );
+        });
+        return res.status(200).json({ success: true, reconciled: 'COURSE_FEE' });
+      }
+
+      return res.status(400).json({ success: false, message: 'Missing payment reconciliation metadata.' });
+    } catch (txErr) {
+      if (txErr?.code === 11000 && (txErr?.keyPattern?.transactionRef || txErr?.keyValue?.transactionRef)) {
+        return res.status(200).json({ success: true, duplicate: true });
+      }
+      throw txErr;
+    } finally {
+      await session.endSession();
+    }
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function getFeeReceipt(req, res, next) {
+  try {
+    const entry = await FeeLedger.findById(req.params.ledgerId)
+      .populate('student', 'name email')
+      .populate('enrollmentFee', 'enrollmentCode courseTitle currency')
+      .lean();
+    if (!entry) {
+      return res.status(404).json({ success: false, message: 'Payment record not found.' });
+    }
+    if (req.user.roleName === 'STUDENT' && String(entry.student?._id || entry.student) !== String(req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+    if (entry.status !== 'PAID') {
+      return res.status(400).json({ success: false, message: 'Receipt is only available for verified PAID transactions.' });
+    }
+
+    const receiptNumber = `BLA-RCP-${String(entry._id).slice(-8).toUpperCase()}`;
+    const feeType = entry.enrollmentFee ? 'COURSE_FEE' : 'REGISTRATION_OR_LEGACY_FEE';
+    const studentName = entry.student?.name || 'Student';
+    const courseTitle = entry.courseTitle || entry.enrollmentFee?.courseTitle || 'N/A';
+    const amountStr = `INR ${Number(entry.amountPaid || 0)}`;
+    const paidDate = entry.createdAt ? new Date(entry.createdAt).toISOString().slice(0, 10) : '';
+
+    const lines = [
+      'BARROWNZ LEARNING ACADEMY (BLA) - PAYMENT RECEIPT',
+      `Receipt Number: ${receiptNumber}`,
+      `Student: ${studentName}`,
+      `Fee Type: ${feeType}`,
+      `Course: ${courseTitle}`,
+      `Amount Paid: ${amountStr}`,
+      `Payment Mode: ${entry.paymentMode || 'N/A'}`,
+      `Transaction Ref: ${entry.transactionRef}`,
+      `Status: ${entry.status}`,
+      `Date: ${paidDate}`,
+    ];
+    const esc = (s) => String(s).replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+    const textOps = lines.map((l, i) => `BT /F1 11 Tf 50 ${750 - i * 20} Td (${esc(l)}) Tj ET`).join('\n');
+    const streamLen = Buffer.byteLength(textOps, 'utf8');
+    const objects = [
+      '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+      '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+      '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj',
+      `4 0 obj << /Length ${streamLen} >> stream\n${textOps}\nendstream endobj`,
+      '5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj',
+    ];
+    let pdf = '%PDF-1.4\n';
+    const offsets = [0];
+    for (const obj of objects) {
+      offsets.push(Buffer.byteLength(pdf, 'utf8'));
+      pdf += obj + '\n';
+    }
+    const xrefPos = Buffer.byteLength(pdf, 'utf8');
+    pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+    for (let i = 1; i <= objects.length; i++) {
+      pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+    }
+    pdf += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF`;
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${receiptNumber}.pdf"`);
+    return res.status(200).send(Buffer.from(pdf, 'utf8'));
+  } catch (err) {
+    return next(err);
+  }
+}
+
 export async function verifyEnrollmentRazorpayPayment(req, res, next) {
   const session = await mongoose.startSession();
   try {

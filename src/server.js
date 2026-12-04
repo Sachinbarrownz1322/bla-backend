@@ -6,8 +6,12 @@ import { fileURLToPath } from 'url';
 import connectDB from './config/db.js';
 import * as models from './models/index.js';
 import authRoutes from './routes/authRoutes.js';
+import accountRoutes from './routes/accountRoutes.js';
 import otrRoutes from './routes/otrRoutes.js';
 import feeRoutes from './routes/feeRoutes.js';
+import lmsRoutes from './routes/lmsRoutes.js';
+import supportRoutes from './routes/supportRoutes.js';
+import { verifyEnrollmentRazorpayWebhook } from './controllers/feeController.js';
 import publicRoutes from './routes/publicRoutes.js';
 import courseRoutes from './routes/courseRoutes.js';
 import registrationRoutes from './routes/registrationRoutes.js';
@@ -52,6 +56,7 @@ app.use(
     credentials: true,
   })
 );
+app.post('/api/fees/payments/razorpay/webhook', express.raw({ type: 'application/json' }), verifyEnrollmentRazorpayWebhook);
 app.use(express.json({ limit: '10mb' }));
 app.use('/uploads', express.static(path.resolve(__dirname, '../uploads')));
 app.get('/uploads/*', async (req, res, next) => {
@@ -77,8 +82,11 @@ app.get('/uploads/*', async (req, res, next) => {
 
 // API Routes
 app.use('/api/auth', authRoutes);
+app.use('/api/account', accountRoutes);
 app.use('/api/otr', otrRoutes);
 app.use('/api/fees', feeRoutes);
+app.use('/api', lmsRoutes);
+app.use('/api/support-tickets', supportRoutes);
 app.use('/api/public', publicRoutes);
 app.use('/api/courses', courseRoutes);
 app.use('/api/registrations', registrationRoutes);

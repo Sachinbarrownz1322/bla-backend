@@ -226,9 +226,13 @@ export async function registerOTR(req, res, next) {
     ]);
 
     if (existingUser || existingOTR) {
+      const emailTaken =
+        existingUser?.email === data.email || existingOTR?.email === data.email;
       return res.status(409).json({
         success: false,
-        message: 'An account or OTR profile with this email or phone number already exists.',
+        message: emailTaken
+          ? 'This email is already registered. Please use a different email.'
+          : 'This mobile number is already registered. Please use a different mobile number.',
       });
     }
 

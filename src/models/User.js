@@ -22,6 +22,11 @@ const UserSchema = new mongoose.Schema(
       trim: true,
       match: [/^(?:\+91|91|0)?[6-9]\d{9}$/, "Please provide a valid 10-digit Indian phone number"],
     },
+    profilePhotoUrl: {
+      type: String,
+      default: "",
+      trim: true,
+    },
     passwordHash: {
       type: String,
       required: [true, "Password hash is required"],
@@ -82,6 +87,12 @@ const UserSchema = new mongoose.Schema(
     passwordChangedAt: {
       type: Date,
       default: null,
+    },
+    sessionVersion: {
+      type: Number,
+      default: 0,
+      min: 0,
+      select: false,
     },
     failedLoginAttempts: {
       type: Number,
