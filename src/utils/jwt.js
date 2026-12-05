@@ -45,7 +45,7 @@ export function getTokenFromRequest(req) {
 }
 
 export function setAuthCookie(res, token) {
-  const isSecure = process.env.COOKIE_SECURE === 'true';
+  const isSecure = process.env.COOKIE_SECURE === 'true' || process.env.NODE_ENV === 'production';
   res.cookie(AUTH_COOKIE_NAME, token, {
     httpOnly: true,
     secure: isSecure,
@@ -56,7 +56,7 @@ export function setAuthCookie(res, token) {
 }
 
 export function clearAuthCookie(res) {
-  const isSecure = process.env.COOKIE_SECURE === 'true';
+  const isSecure = process.env.COOKIE_SECURE === 'true' || process.env.NODE_ENV === 'production';
   res.clearCookie(AUTH_COOKIE_NAME, {
     httpOnly: true,
     secure: isSecure,

@@ -115,6 +115,25 @@ function hashShareToken(token) {
   return crypto.createHash('sha256').update(String(token)).digest('hex');
 }
 
+async function validateOptionalShareToken(req, assessment) {
+  const token = String(req.query.shareToken || req.headers['x-assessment-share-token'] || '').trim();
+  if (!token) return null;
+  if (!/^[A-Za-z0-9_-]{32,128}$/.test(token)) {
+    return { status: 404, body: { success: false, message: 'Invalid assessment link' } };
+  }
+
+  const validAssessment = await Assessment.findOne({
+    _id: assessment._id,
+    shareTokenHash: hashShareToken(token),
+    shareTokenActive: true,
+  }).select('_id').lean();
+
+  if (!validAssessment) {
+    return { status: 404, body: { success: false, message: 'This assessment link is invalid or has been revoked' } };
+  }
+  return null;
+}
+
 export async function getAssessmentByShareToken(req, res, next) {
   try {
     const token = String(req.params.token || '').trim();
@@ -191,7 +210,6 @@ export async function listAssessments(req, res, next) {
         { course: { $in: courseIds }, batch: null },
       ];
     } else if (req.user.roleName === 'STUDENT') {
-      filter.isEnabled = { $ne: false };
       const studentBatches = await Batch.find({ 'students.student': req.user.id })
         .select('_id course')
         .lean();
@@ -574,8 +592,18 @@ export async function getAssessmentDetails(req, res, next) {
       return res.status(404).json({ success: false, message: 'Assessment not found' });
     }
 
+    let studentSubmission = null;
+    if (req.user.roleName === 'STUDENT') {
+      studentSubmission = await TestSubmission.findOne({
+        assessment: assessment._id,
+        student: req.user.id,
+      })
+        .select('status startedAt submittedAt scoreObtained percentage isPassed totalQuestions attemptedCount correctCount wrongCount')
+        .lean();
+    }
+
     if (assessment.isEnabled === false) {
-      if (req.user.roleName === 'STUDENT') {
+      if (req.user.roleName === 'STUDENT' && studentSubmission?.status !== 'IN_PROGRESS') {
         return res.status(410).json({ success: false, code: 'ASSESSMENT_DISABLED', message: 'This assessment is temporarily unavailable' });
       }
       if (req.user.roleName === 'TRAINER') {
@@ -589,17 +617,10 @@ export async function getAssessmentDetails(req, res, next) {
 
     if (req.user.roleName === 'STUDENT') {
       const questionCount = await Question.countDocuments({ assessment: assessment._id });
-      const submission = await TestSubmission.findOne({
-        assessment: assessment._id,
-        student: req.user.id,
-      })
-        .select('status startedAt submittedAt scoreObtained percentage isPassed totalQuestions attemptedCount correctCount wrongCount')
-        .lean();
-
       return res.status(200).json({
         success: true,
         assessment: { ...assessment, questionCount },
-        submission,
+        submission: studentSubmission,
       });
     }
 
@@ -631,6 +652,14 @@ export async function addQuestions(req, res, next) {
 
     if (req.user.roleName === 'TRAINER' && !(await canTrainerManageAssessment(req.user.id, assessment))) {
       return res.status(403).json({ success: false, message: 'Access denied' });
+    }
+
+    const submissionCount = await TestSubmission.countDocuments({ assessment: assessment._id });
+    if (submissionCount > 0) {
+      return res.status(409).json({
+        success: false,
+        message: 'Cannot add questions after student attempts have started',
+      });
     }
 
     const existingCount = await Question.countDocuments({ assessment: assessment._id });
@@ -779,10 +808,6 @@ export async function startAssessmentByShareToken(req, res, next) {
     if (!assessment) {
       return res.status(404).json({ success: false, message: 'This assessment link is invalid or has been revoked' });
     }
-    if (!assessment.isEnabled) {
-      return res.status(410).json({ success: false, code: 'ASSESSMENT_DISABLED', message: 'This assessment is temporarily unavailable' });
-    }
-
     req.params.id = String(assessment._id);
     return startAssessment(req, res, next);
   } catch (err) {
@@ -798,14 +823,6 @@ export async function startAssessment(req, res, next) {
 
     if (!assessment) {
       return res.status(404).json({ success: false, message: 'Assessment not found' });
-    }
-
-    if (assessment.isEnabled === false) {
-      return res.status(410).json({
-        success: false,
-        code: 'ASSESSMENT_DISABLED',
-        message: 'This assessment is currently disabled',
-      });
     }
 
     // Verify student enrollment
@@ -830,6 +847,19 @@ export async function startAssessment(req, res, next) {
       return res.status(403).json({
         success: false,
         message: 'You are not enrolled in the batch/course for this assessment',
+      });
+    }
+
+    let submission = await TestSubmission.findOne({
+      assessment: assessment._id,
+      student: req.user.id,
+    });
+
+    if (assessment.isEnabled === false && !submission) {
+      return res.status(410).json({
+        success: false,
+        code: 'ASSESSMENT_DISABLED',
+        message: 'This assessment is disabled and new attempts cannot be started',
       });
     }
 
@@ -861,11 +891,6 @@ export async function startAssessment(req, res, next) {
     if (questions.length === 0) {
       return res.status(400).json({ success: false, message: 'Assessment has no questions yet' });
     }
-
-    let submission = await TestSubmission.findOne({
-      assessment: assessment._id,
-      student: req.user.id,
-    });
 
     if (submission) {
       if (submission.status !== 'IN_PROGRESS') {
@@ -914,15 +939,66 @@ export async function startAssessment(req, res, next) {
       });
     }
 
-    submission = await TestSubmission.create({
-      assessment: assessment._id,
-      student: req.user.id,
-      otrProfile: otr._id,
-      startedAt: new Date(),
-      totalQuestions: questions.length,
-      answers: [],
-      status: 'IN_PROGRESS',
-    });
+    try {
+      submission = await TestSubmission.create({
+        assessment: assessment._id,
+        student: req.user.id,
+        otrProfile: otr._id,
+        startedAt: new Date(),
+        totalQuestions: questions.length,
+        answers: [],
+        status: 'IN_PROGRESS',
+      });
+    } catch (err) {
+      if (err?.code !== 11000) throw err;
+      submission = await TestSubmission.findOne({
+        assessment: assessment._id,
+        student: req.user.id,
+      });
+      if (!submission) throw err;
+      if (submission.status !== 'IN_PROGRESS') {
+        return res.status(409).json({
+          success: false,
+          message: 'Assessment already submitted',
+          submission: {
+            status: submission.status,
+            scoreObtained: submission.scoreObtained,
+            percentage: submission.percentage,
+            isPassed: submission.isPassed,
+            submittedAt: submission.submittedAt,
+          },
+        });
+      }
+      const remaining = getRemainingSeconds(submission, assessment);
+      if (remaining <= 0) {
+        await finalizeAndGradeSubmission(submission, assessment, true);
+        return res.status(409).json({
+          success: false,
+          message: 'Time expired. Assessment has been auto-submitted.',
+          submission: {
+            status: submission.status,
+            scoreObtained: submission.scoreObtained,
+            percentage: submission.percentage,
+            isPassed: submission.isPassed,
+            submittedAt: submission.submittedAt,
+          },
+        });
+      }
+      return res.status(200).json({
+        success: true,
+        resumed: true,
+        remainingSeconds: remaining,
+        assessment,
+        questions,
+        submission: {
+          _id: submission._id,
+          startedAt: submission.startedAt,
+          status: submission.status,
+          answers: submission.answers,
+          proctoringFlags: submission.proctoringFlags,
+        },
+      });
+    }
 
     await logAudit({
       req,
@@ -962,18 +1038,17 @@ export async function saveAnswer(req, res, next) {
       return res.status(404).json({ success: false, message: 'Assessment not found' });
     }
 
-    if (assessment.isEnabled === false) {
-      return res.status(410).json({
-        success: false,
-        code: 'ASSESSMENT_DISABLED',
-        message: 'This assessment is currently disabled',
-      });
-    }
+    const shareTokenError = await validateOptionalShareToken(req, assessment);
+    if (shareTokenError) return res.status(shareTokenError.status).json(shareTokenError.body);
 
     if (assessment.status !== 'LIVE') {
       return res.status(400).json({ success: false, message: `Assessment is currently ${assessment.status}` });
     }
 
+    const now = new Date();
+    if (assessment.startTime && now < new Date(assessment.startTime)) {
+      return res.status(400).json({ success: false, message: 'Assessment window has not started yet' });
+    }
     if (isAssessmentWindowClosed(assessment)) {
       return res.status(400).json({ success: false, message: 'Assessment window has closed' });
     }
@@ -1026,13 +1101,20 @@ export async function saveAnswer(req, res, next) {
 export async function logProctorEvent(req, res, next) {
   try {
     const { type } = req.body;
-    const assessment = await Assessment.findById(req.params.id).select('isEnabled').lean();
-    if (assessment?.isEnabled === false) {
-      return res.status(410).json({
-        success: false,
-        code: 'ASSESSMENT_DISABLED',
-        message: 'This assessment is currently disabled',
-      });
+    const assessment = await Assessment.findById(req.params.id).select('isEnabled status startTime endTime').lean();
+    if (assessment) {
+      const shareTokenError = await validateOptionalShareToken(req, assessment);
+      if (shareTokenError) return res.status(shareTokenError.status).json(shareTokenError.body);
+    }
+    if (assessment?.status !== 'LIVE') {
+      return res.status(400).json({ success: false, message: `Assessment is currently ${assessment?.status || 'unavailable'}` });
+    }
+    const now = new Date();
+    if (assessment?.startTime && now < new Date(assessment.startTime)) {
+      return res.status(400).json({ success: false, message: 'Assessment window has not started yet' });
+    }
+    if (assessment && isAssessmentWindowClosed(assessment)) {
+      return res.status(400).json({ success: false, message: 'Assessment window has closed' });
     }
     const submission = await TestSubmission.findOne({
       assessment: req.params.id,
@@ -1068,18 +1150,42 @@ export async function submitAssessment(req, res, next) {
       return res.status(404).json({ success: false, message: 'Assessment not found' });
     }
 
-    if (assessment.isEnabled === false) {
-      return res.status(410).json({
-        success: false,
-        code: 'ASSESSMENT_DISABLED',
-        message: 'This assessment is currently disabled',
-      });
+    const shareTokenError = await validateOptionalShareToken(req, assessment);
+    if (shareTokenError) return res.status(shareTokenError.status).json(shareTokenError.body);
+
+    if (assessment.status !== 'LIVE') {
+      return res.status(400).json({ success: false, message: `Assessment is currently ${assessment.status}` });
+    }
+    const now = new Date();
+    if (assessment.startTime && now < new Date(assessment.startTime)) {
+      return res.status(400).json({ success: false, message: 'Assessment window has not started yet' });
     }
 
     let finalSubmission = null;
     let alreadySubmitted = false;
 
     await session.withTransaction(async () => {
+      const liveAssessment = await Assessment.findById(req.params.id).session(session);
+      if (!liveAssessment) {
+        const err = new Error('Assessment not found');
+        err.status = 404;
+        throw err;
+      }
+      if (liveAssessment.status !== 'LIVE') {
+        const err = new Error(`Assessment is currently ${liveAssessment.status}`);
+        err.statusCode = 400;
+        throw err;
+      }
+      if (liveAssessment.startTime && new Date() < new Date(liveAssessment.startTime)) {
+        const err = new Error('Assessment window has not started yet');
+        err.statusCode = 400;
+        throw err;
+      }
+      if (isAssessmentWindowClosed(liveAssessment)) {
+        const err = new Error('Assessment window has closed');
+        err.statusCode = 400;
+        throw err;
+      }
       const submission = await TestSubmission.findOne({
         assessment: assessment._id,
         student: req.user.id,
@@ -1186,6 +1292,16 @@ export async function submitAssessment(req, res, next) {
   } catch (err) {
     if (err.status === 404) {
       return res.status(404).json({ success: false, message: err.message });
+    }
+    if (err.statusCode === 410) {
+      return res.status(410).json({
+        success: false,
+        code: err.code || 'ASSESSMENT_DISABLED',
+        message: err.message,
+      });
+    }
+    if (err.statusCode) {
+      return res.status(err.statusCode).json({ success: false, message: err.message });
     }
     return next(err);
   } finally {

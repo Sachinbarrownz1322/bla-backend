@@ -3,6 +3,7 @@ import { User } from '../models/User.js';
 import { OTRProfile } from '../models/OTRProfile.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { saveToStorage } from '../utils/storageAdapter.js';
+import { sanitizeProfileImage } from '../utils/profileImage.js';
 
 const staffRoles = new Set(['SUPER_ADMIN', 'ADMIN', 'HR', 'TRAINER']);
 const phonePattern = /^(?:\+91|91|0)?[6-9]\d{9}$/;
@@ -182,38 +183,17 @@ export async function updateAccountProfile(req, res, next) {
   }
 }
 
-function detectImageType(buffer) {
-  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
-    return { mimeType: 'image/jpeg', safeExt: '.jpg' };
-  }
-  if (
-    buffer.length >= 8 &&
-    buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
-  ) {
-    return { mimeType: 'image/png', safeExt: '.png' };
-  }
-  if (
-    buffer.length >= 12 &&
-    buffer.toString('ascii', 0, 4) === 'RIFF' &&
-    buffer.toString('ascii', 8, 12) === 'WEBP'
-  ) {
-    return { mimeType: 'image/webp', safeExt: '.webp' };
-  }
-  return null;
-}
-
 export async function updateProfilePhoto(req, res, next) {
   try {
     if (!req.file?.buffer) {
       return res.status(400).json({ success: false, message: 'Select a profile image to upload' });
     }
 
-    const detected = detectImageType(req.file.buffer);
-    if (!detected || detected.mimeType !== req.file.mimetype) {
-      return res.status(400).json({
-        success: false,
-        message: 'Image content is invalid or does not match the selected file type',
-      });
+    let sanitized;
+    try {
+      sanitized = await sanitizeProfileImage(req.file.buffer, req.file.mimetype);
+    } catch (err) {
+      return res.status(400).json({ success: false, message: err.message });
     }
 
     const user = await User.findById(req.user.id);
@@ -222,8 +202,8 @@ export async function updateProfilePhoto(req, res, next) {
     }
 
     const stored = await saveToStorage({
-      buffer: req.file.buffer,
-      safeExt: detected.safeExt,
+      buffer: sanitized.buffer,
+      safeExt: sanitized.safeExt,
       folder: 'profile-photos',
     });
     user.profilePhotoUrl = stored.url;

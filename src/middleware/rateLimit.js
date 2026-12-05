@@ -1,7 +1,7 @@
 export function createRateLimiter({ windowMs = 15 * 60 * 1000, maxAttempts = 10, message = 'Too many requests, please try again later.' } = {}) {
   const buckets = new Map();
   return (req, res, next) => {
-    const key = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.ip || 'unknown';
+    const key = req.ip || req.socket?.remoteAddress || 'unknown';
     const now = Date.now();
     const record = buckets.get(key);
 

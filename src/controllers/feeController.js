@@ -1432,7 +1432,11 @@ export async function verifyEnrollmentRazorpayWebhook(req, res, next) {
     const signature = String(req.headers['x-razorpay-signature'] || '');
     const rawPayload = Buffer.isBuffer(req.body) ? req.body : Buffer.from(JSON.stringify(req.body || {}));
     const expected = crypto.createHmac('sha256', webhookSecret).update(rawPayload).digest('hex');
-    if (!signature || expected !== signature) {
+    const isValidSignature = /^[a-f\d]{64}$/i.test(signature) && crypto.timingSafeEqual(
+      Buffer.from(expected, 'hex'),
+      Buffer.from(signature, 'hex')
+    );
+    if (!isValidSignature) {
       return res.status(400).json({ success: false, message: 'Invalid webhook signature.' });
     }
 
