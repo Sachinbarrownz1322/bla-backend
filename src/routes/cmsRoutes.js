@@ -29,6 +29,7 @@ import {
 import { authenticate } from '../middleware/auth.js';
 import { authorizeRoles } from '../middleware/rbac.js';
 import { validateBody } from '../middleware/validate.js';
+import { CmsSectionContent } from '../models/CmsModels.js';
 
 const router = Router();
 
@@ -41,6 +42,35 @@ router.get('/audit-logs', authorizeRoles('SUPER_ADMIN'), listCmsAuditLogs);
 // Global Website Settings
 router.get('/settings', getSiteSettings);
 router.patch('/settings', updateSiteSettings);
+
+// Structured Page & Section Content
+router.get('/sections', async (_req, res, next) => {
+  try {
+    const docs = await CmsSectionContent.find().lean();
+    const sections = {};
+    docs.forEach((d) => {
+      sections[d.key] = d.data || {};
+    });
+    return res.status(200).json({ success: true, sections });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.put('/sections/:key', async (req, res, next) => {
+  try {
+    const key = String(req.params.key || '').trim();
+    if (!key) return res.status(400).json({ success: false, message: 'Section key is required.' });
+    const doc = await CmsSectionContent.findOneAndUpdate(
+      { key },
+      { $set: { data: req.body?.data || {}, updatedBy: req.user.id } },
+      { upsert: true, returnDocument: 'after' }
+    ).lean();
+    return res.status(200).json({ success: true, section: doc });
+  } catch (err) {
+    return next(err);
+  }
+});
 
 // Centralized Media Library
 router.get('/media', listMedia);

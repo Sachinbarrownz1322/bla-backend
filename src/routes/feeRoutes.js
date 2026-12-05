@@ -17,6 +17,12 @@ import {
   verifyEnrollmentRazorpayPayment,
   createRegistrationRazorpayOrder,
   verifyRegistrationRazorpayPayment,
+  getRegistrationPayments,
+  cancelEnrollmentFee,
+  restoreEnrollmentFee,
+  updateEnrollmentFeeStatus,
+  getAdminPaymentHistory,
+  sendInstallmentReminder,
   verifyEnrollmentRazorpayWebhook,
   getFeeReceipt,
 } from '../controllers/feeController.js';
@@ -34,6 +40,12 @@ router.get('/discounts', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR'), listDisco
 router.post('/discounts/request', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR'), requestDiscount);
 router.post('/discounts/:ledgerId/decide', authorizeRoles('SUPER_ADMIN', 'ADMIN'), decideDiscount);
 router.get('/overview', authorizeRoles('SUPER_ADMIN', 'ADMIN'), getFinancialOverview);
+router.get('/registration-payments', authorizeRoles('SUPER_ADMIN', 'ADMIN'), getRegistrationPayments);
+router.post('/:enrollmentFeeId/cancel', authorizeRoles('SUPER_ADMIN', 'ADMIN'), cancelEnrollmentFee);
+router.post('/:enrollmentFeeId/restore', authorizeRoles('SUPER_ADMIN', 'ADMIN'), restoreEnrollmentFee);
+router.patch('/:enrollmentFeeId/status', authorizeRoles('SUPER_ADMIN', 'ADMIN'), updateEnrollmentFeeStatus);
+router.get('/history', authorizeRoles('SUPER_ADMIN', 'ADMIN'), getAdminPaymentHistory);
+router.post('/installments/:installmentId/remind', authorizeRoles('SUPER_ADMIN', 'ADMIN'), sendInstallmentReminder);
 router.get('/refunds', authorizeRoles('SUPER_ADMIN', 'ADMIN'), listRefundRequests);
 router.get('/enrollments', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR', 'STUDENT'), listEnrollmentFees);
 router.get('/enrollments/:id/summary', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR', 'STUDENT'), getEnrollmentFinancialSummary);

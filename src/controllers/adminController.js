@@ -366,16 +366,18 @@ export async function createStaffUser(req, res, next) {
       isEmailVerified: true,
     });
 
-    await logAudit({
-      req,
-      actor: req.user.id,
-      actorEmail: req.user.email,
-      role: req.user.roleName,
-      action: 'STAFF_USER_CREATED',
-      targetCollection: 'users',
-      targetId: user._id,
-      details: { email: user.email, roleName },
-    });
+    if (roleName !== 'ADMIN') {
+      await logAudit({
+        req,
+        actor: req.user.id,
+        actorEmail: req.user.email,
+        role: req.user.roleName,
+        action: 'STAFF_USER_CREATED',
+        targetCollection: 'users',
+        targetId: user._id,
+        details: { email: user.email, roleName },
+      });
+    }
 
     let emailSent = false;
     try {
@@ -558,6 +560,7 @@ export async function listOTRProfiles(req, res, next) {
     if (req.query.status) filter.status = String(req.query.status).toUpperCase();
 
     const profiles = await OTRProfile.find(filter)
+      .populate('user', 'registrationFeePaid registrationFeePaidAt')
       .sort({ createdAt: -1 })
       .lean();
 

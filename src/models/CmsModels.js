@@ -224,3 +224,15 @@ export const CmsTeamMember = mongoose.models.CmsTeamMember || mongoose.model("Cm
 export const CmsTestimonial = mongoose.models.CmsTestimonial || mongoose.model("CmsTestimonial", CmsTestimonialSchema);
 export const CmsAnnouncement = mongoose.models.CmsAnnouncement || mongoose.model("CmsAnnouncement", CmsAnnouncementSchema);
 export const CmsPageSeo = mongoose.models.CmsPageSeo || mongoose.model("CmsPageSeo", CmsPageSeoSchema);
+
+const CmsSectionContentSchema = new mongoose.Schema(
+  {
+    key: { type: String, required: true, unique: true, trim: true },
+    data: { type: mongoose.Schema.Types.Mixed, default: {} },
+    updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+  },
+  { timestamps: true }
+);
+
+export const CmsSectionContent =
+  mongoose.models.CmsSectionContent || mongoose.model("CmsSectionContent", CmsSectionContentSchema);

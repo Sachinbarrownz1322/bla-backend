@@ -707,9 +707,17 @@ export async function getFinancialOverview(req, res, next) {
             _id: null,
             totalEnrollments: { $sum: 1 },
             activeEnrollments: { $sum: { $cond: [{ $eq: ['$status', 'ACTIVE'] }, 1, 0] } },
-            cancelledEnrollments: { $sum: { $cond: [{ $eq: ['$status', 'CANCELLED'] }, 1, 0] } },
+            cancelledEnrollments: { $sum: { $cond: [{ $in: ['$status', ['CANCELLED', 'SHIFTED_BATCH', 'DISABLED']] }, 1, 0] } },
             completedEnrollments: { $sum: { $cond: [{ $eq: ['$status', 'COMPLETED'] }, 1, 0] } },
-            originalTotalPayable: { $sum: { $ifNull: ['$originalTotalPayable', 0] } },
+            originalTotalPayable: {
+              $sum: {
+                $cond: [
+                  { $in: ['$status', ['ACTIVE', 'COMPLETED']] },
+                  { $ifNull: ['$originalTotalPayable', 0] },
+                  0,
+                ],
+              },
+            },
           },
         },
       ]),
@@ -1307,16 +1315,10 @@ export async function createEnrollmentRazorpayOrder(req, res, next) {
 
 export async function createRegistrationRazorpayOrder(req, res, next) {
   try {
-    const [student, hasEnrollment] = await Promise.all([
-      User.findById(req.user.id).select('registrationFeePaid').lean(),
-      EnrollmentFee.exists({ student: req.user.id, status: { $in: ['ACTIVE', 'COMPLETED'] } }),
-    ]);
+    const student = await User.findById(req.user.id).select('registrationFeePaid').lean();
     if (!student) return res.status(404).json({ success: false, message: 'Student not found' });
     if (student.registrationFeePaid) {
       return res.status(409).json({ success: false, message: 'Registration fee is already paid.' });
-    }
-    if (!hasEnrollment) {
-      return res.status(403).json({ success: false, message: 'Registration fee can only be paid after batch allotment.' });
     }
     const { client, keyId } = getRazorpayClient();
     const amountPaise = DEFAULT_REGISTRATION_FEE * 100;
@@ -1355,16 +1357,10 @@ export async function verifyRegistrationRazorpayPayment(req, res, next) {
     if (existing) {
       return res.status(409).json({ success: false, message: 'Payment already recorded', entry: existing });
     }
-    const [student, hasEnrollment] = await Promise.all([
-      User.findById(req.user.id).select('registrationFeePaid').lean(),
-      EnrollmentFee.exists({ student: req.user.id, status: { $in: ['ACTIVE', 'COMPLETED'] } }),
-    ]);
+    const student = await User.findById(req.user.id).select('registrationFeePaid').lean();
     if (!student) return res.status(404).json({ success: false, message: 'Student not found' });
     if (student.registrationFeePaid) {
       return res.status(409).json({ success: false, message: 'Registration fee is already paid.' });
-    }
-    if (!hasEnrollment) {
-      return res.status(403).json({ success: false, message: 'Registration fee can only be paid after batch allotment.' });
     }
     const [payment, order] = await Promise.all([
       client.payments.fetch(razorpayPaymentId),
@@ -1746,5 +1742,199 @@ export async function verifyEnrollmentRazorpayPayment(req, res, next) {
     return next(err);
   } finally {
     await session.endSession();
+  }
+}
+
+export async function getRegistrationPayments(_req, res, next) {
+  try {
+    const students = await User.find({ role: 'STUDENT', registrationFeePaid: true })
+      .select('name email phone registrationFeeAmount registrationFeePaid registrationFeePaidAt')
+      .sort({ registrationFeePaidAt: -1 })
+      .limit(200)
+      .lean();
+    return res.status(200).json({
+      success: true,
+      payments: students.map((s) => ({
+        _id: s._id,
+        name: s.name,
+        email: s.email,
+        phone: s.phone,
+        amount: s.registrationFeeAmount || DEFAULT_REGISTRATION_FEE,
+        paidAt: s.registrationFeePaidAt,
+      })),
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function cancelEnrollmentFee(req, res, next) {
+  try {
+    const { enrollmentFeeId } = req.params;
+    const reason = String(req.body?.reason || '').trim();
+    if (!reason) {
+      return res.status(400).json({ success: false, message: 'Please provide a reason or note for cancelling/leaving.' });
+    }
+    const ef = await EnrollmentFee.findById(enrollmentFeeId);
+    if (!ef) {
+      return res.status(404).json({ success: false, message: 'Enrollment fee record not found.' });
+    }
+    if (ef.status === 'CANCELLED') {
+      return res.status(409).json({ success: false, message: 'Enrollment fee is already cancelled.' });
+    }
+    ef.status = 'CANCELLED';
+    ef.cancellationReason = reason;
+    ef.cancelledAt = new Date();
+    ef.cancelledBy = req.user.id;
+    await ef.save();
+    await FeeInstallment.updateMany(
+      { enrollmentFee: ef._id, status: { $nin: ['PAID', 'CANCELLED'] } },
+      { $set: { status: 'CANCELLED' } }
+    );
+    return res.status(200).json({ success: true, message: 'Enrollment fee marked as CANCELLED.', enrollmentFee: ef });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function restoreEnrollmentFee(req, res, next) {
+  try {
+    const { enrollmentFeeId } = req.params;
+    const ef = await EnrollmentFee.findById(enrollmentFeeId);
+    if (!ef) {
+      return res.status(404).json({ success: false, message: 'Enrollment fee record not found.' });
+    }
+    if (ef.status !== 'CANCELLED') {
+      return res.status(409).json({ success: false, message: 'Only cancelled enrollment fees can be restored.' });
+    }
+    ef.status = 'ACTIVE';
+    ef.cancellationReason = '';
+    ef.cancelledAt = null;
+    ef.cancelledBy = null;
+    await ef.save();
+    await FeeInstallment.updateMany(
+      { enrollmentFee: ef._id, status: 'CANCELLED' },
+      { $set: { status: 'PENDING' } }
+    );
+    return res.status(200).json({ success: true, message: 'Enrollment fee restored to ACTIVE.', enrollmentFee: ef });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function updateEnrollmentFeeStatus(req, res, next) {
+  try {
+    const { enrollmentFeeId } = req.params;
+    const status = String(req.body?.status || '').trim().toUpperCase();
+    const reason = String(req.body?.reason || '').trim();
+    if (!['ACTIVE', 'CANCELLED', 'SHIFTED_BATCH', 'DISABLED'].includes(status)) {
+      return res.status(400).json({ success: false, message: 'Invalid status. Allowed: ACTIVE, CANCELLED, SHIFTED_BATCH, DISABLED.' });
+    }
+    const ef = await EnrollmentFee.findById(enrollmentFeeId);
+    if (!ef) {
+      return res.status(404).json({ success: false, message: 'Enrollment fee record not found.' });
+    }
+    ef.status = status;
+    if (status === 'ACTIVE') {
+      ef.cancellationReason = '';
+      ef.cancelledAt = null;
+      ef.cancelledBy = null;
+      await ef.save();
+      await FeeInstallment.updateMany(
+        { enrollmentFee: ef._id, status: 'CANCELLED' },
+        { $set: { status: 'PENDING' } }
+      );
+    } else {
+      if (reason) ef.cancellationReason = reason;
+      ef.cancelledAt = new Date();
+      ef.cancelledBy = req.user.id;
+      await ef.save();
+      await FeeInstallment.updateMany(
+        { enrollmentFee: ef._id, status: { $nin: ['PAID', 'CANCELLED'] } },
+        { $set: { status: 'CANCELLED' } }
+      );
+    }
+    return res.status(200).json({ success: true, message: `Status updated to ${status}.`, enrollmentFee: ef });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function getAdminPaymentHistory(_req, res, next) {
+  try {
+    const [transactions, upcomingInstallments] = await Promise.all([
+      FeeLedger.find({ entryType: { $in: ['PAYMENT', null] } })
+        .populate('student', 'name email phone')
+        .populate('enrollmentFee', 'enrollmentCode courseTitle status')
+        .sort({ paidAt: -1, createdAt: -1 })
+        .limit(500)
+        .lean(),
+      FeeInstallment.find({ status: { $in: ['PENDING', 'DUE', 'OVERDUE', 'UPCOMING'] } })
+        .populate('student', 'name email phone')
+        .populate('enrollmentFee', 'enrollmentCode courseTitle status')
+        .sort({ dueDate: 1 })
+        .limit(300)
+        .lean(),
+    ]);
+    return res.status(200).json({
+      success: true,
+      transactions,
+      upcomingInstallments,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function sendInstallmentReminder(req, res, next) {
+  try {
+    const inst = await FeeInstallment.findById(req.params.installmentId)
+      .populate('student', 'name email')
+      .populate('enrollmentFee', 'courseTitle enrollmentCode')
+      .lean();
+    if (!inst) {
+      return res.status(404).json({ success: false, message: 'Installment not found.' });
+    }
+    if (inst.status === 'PAID' || inst.status === 'CANCELLED') {
+      return res.status(409).json({ success: false, message: `Installment is already ${inst.status}.` });
+    }
+    const toEmail = inst.student?.email;
+    if (!toEmail) {
+      return res.status(400).json({ success: false, message: 'Student email not found.' });
+    }
+    const dueStr = inst.dueDate ? new Date(inst.dueDate).toLocaleDateString('en-IN') : 'soon';
+    const studentName = inst.student?.name || 'Student';
+    const courseName = inst.enrollmentFee?.courseTitle || 'your course';
+    await sendEmail({
+      to: toEmail,
+      subject: `Fee Installment Reminder — ${courseName}`,
+      text: `Dear ${studentName},\n\nThis is a friendly reminder for your upcoming fee installment of ₹${inst.amountDue} for ${courseName}, due on ${dueStr}.\n\nPlease pay via your Student Panel (Fees & Payments).\n\nRegards,\nBarrownz Learning Academy`,
+      html: `<div style="background:#f3f4f6;padding:24px;font-family:Arial,sans-serif;">
+        <div style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e5e7eb;">
+          <div style="background:#333333;color:#ffffff;padding:20px;text-align:center;font-size:20px;font-weight:bold;">BLA Fee Reminder</div>
+          <div style="padding:24px;color:#1f2937;font-size:14px;line-height:1.6;">
+            <p>Dear ${studentName},</p>
+            <p>This is a friendly reminder for your upcoming course fee installment. Please complete your payment via the Student Panel (Fees &amp; Payments).</p>
+            <p>If you have any queries, feel free to reach out to our support team at +91 9076760009, +91 9076760003.</p>
+            <div style="border:1px solid #e5e7eb;padding:16px;margin-top:16px;">
+              <p style="margin:0 0 8px;font-weight:bold;">Installment Information</p>
+              <p style="margin:4px 0;"><strong>Course Name:</strong> ${courseName}</p>
+              <p style="margin:4px 0;"><strong>Enrollment Code:</strong> ${inst.enrollmentFee?.enrollmentCode || '—'}</p>
+              <p style="margin:4px 0;"><strong>Installment Amount:</strong> ₹${inst.amountDue}/-</p>
+              <p style="margin:4px 0;"><strong>Due Date:</strong> ${dueStr}</p>
+            </div>
+          </div>
+          <div style="background:#f3f4f6;padding:16px;text-align:center;font-size:12px;color:#4b5563;">
+            <p style="margin:4px 0;font-weight:bold;">Barrownz Learning Academy</p>
+            <p style="margin:4px 0;">Email: support@barrownz.com</p>
+            <p style="margin:4px 0;">Website: www.barrownzlearning.com</p>
+            <p style="margin:8px 0 0;font-weight:bold;">Thank You!</p>
+          </div>
+        </div>
+      </div>`,
+    });
+    return res.status(200).json({ success: true, message: `Installment reminder sent to ${toEmail}.` });
+  } catch (err) {
+    return next(err);
   }
 }
