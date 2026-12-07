@@ -349,23 +349,26 @@ export async function togglePublishCmsItem(req, res, next) {
     }
 
     const nextStatus = req.body.status || (doc.status === 'PUBLISHED' ? 'DRAFT' : 'PUBLISHED');
-    doc.status = nextStatus;
-    if (nextStatus === 'PUBLISHED') doc.publishedAt = new Date();
+    const updates = { status: nextStatus, updatedBy: req.user.id };
+    if (nextStatus === 'PUBLISHED') updates.publishedAt = new Date();
     if (req.params.module === 'testimonials') {
-      doc.moderationStatus = nextStatus === 'PUBLISHED' ? 'APPROVED' : 'PENDING';
+      updates.moderationStatus = nextStatus === 'PUBLISHED' ? 'APPROVED' : 'PENDING';
     }
-    doc.updatedBy = req.user.id;
-    await doc.save();
+    await cfg.model.updateOne({ _id: doc._id }, { $set: updates });
 
-    await logAudit({
-      req,
-      actor: req.user.id,
-      actorEmail: req.user.email,
-      role: req.user.roleName,
-      action: `CMS_${req.params.module.toUpperCase()}_${nextStatus}`,
-      targetCollection: cfg.model.collection.collectionName,
-      targetId: doc._id,
-    });
+    try {
+      await logAudit({
+        req,
+        actor: req.user.id,
+        actorEmail: req.user.email,
+        role: req.user.roleName,
+        action: `CMS_${req.params.module.toUpperCase()}_${nextStatus}`,
+        targetCollection: cfg.model.collection.collectionName,
+        targetId: doc._id,
+      });
+    } catch {
+      // non-fatal audit log
+    }
 
     return res.status(200).json({
       success: true,
@@ -385,20 +388,24 @@ export async function softDeleteCmsItem(req, res, next) {
       return res.status(404).json({ success: false, message: 'CMS item not found' });
     }
 
-    doc.isDeleted = true;
-    doc.deletedAt = new Date();
-    doc.updatedBy = req.user.id;
-    await doc.save();
+    await cfg.model.updateOne(
+      { _id: doc._id },
+      { $set: { isDeleted: true, deletedAt: new Date(), updatedBy: req.user.id } }
+    );
 
-    await logAudit({
-      req,
-      actor: req.user.id,
-      actorEmail: req.user.email,
-      role: req.user.roleName,
-      action: `CMS_${req.params.module.toUpperCase()}_DELETED`,
-      targetCollection: cfg.model.collection.collectionName,
-      targetId: doc._id,
-    });
+    try {
+      await logAudit({
+        req,
+        actor: req.user.id,
+        actorEmail: req.user.email,
+        role: req.user.roleName,
+        action: `CMS_${req.params.module.toUpperCase()}_DELETED`,
+        targetCollection: cfg.model.collection.collectionName,
+        targetId: doc._id,
+      });
+    } catch {
+      // non-fatal audit log
+    }
 
     return res.status(200).json({ success: true, message: 'Item moved to trash' });
   } catch (err) {

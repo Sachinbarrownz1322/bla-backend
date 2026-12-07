@@ -1,6 +1,29 @@
 import { Course } from '../models/Course.js';
 import { Batch } from '../models/Batch.js';
+import { CmsPromoCard } from '../models/CmsModels.js';
 import { logAudit } from '../utils/auditLogger.js';
+
+async function syncCourseToPromoCard(course) {
+  if (!course?._id) return;
+  try {
+    await CmsPromoCard.findOneAndUpdate(
+      { linkedCourse: course._id },
+      {
+        $set: {
+          title: course.title,
+          subtitle: `${course.category || 'Live Lab'} • ${course.durationDays ? `${course.durationDays} Days` : 'Admissions Open'}`,
+          ctaText: 'Reserve Seat Online →',
+          ctaUrl: '/RegisterForEnrollment',
+          isPublished: course.isActive !== false,
+          linkedCourse: course._id,
+        },
+      },
+      { upsert: true }
+    );
+  } catch {
+    // non-fatal sync
+  }
+}
 
 export async function listPublicCourses(req, res, next) {
   try {
@@ -10,7 +33,7 @@ export async function listPublicCourses(req, res, next) {
     }
 
     const courses = await Course.find(filter)
-      .select('code title slug category durationWeeks fee syllabusUrl description')
+      .select('code title slug category durationWeeks durationDays fee syllabusUrl description imageUrl')
       .sort({ category: 1, title: 1 })
       .lean();
 
@@ -94,6 +117,8 @@ export async function updateCourse(req, res, next) {
         message: 'Course not found',
       });
     }
+
+    await syncCourseToPromoCard(course);
 
     await logAudit({
       req,
