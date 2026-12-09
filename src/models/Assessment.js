@@ -108,6 +108,19 @@ const AssessmentSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    certificateConfig: {
+      enabled: { type: Boolean, default: false },
+      template: { type: String, default: 'BLA_PARTICIPATION_DEFAULT', trim: true },
+      certificateType: { type: String, default: 'PARTICIPATION', trim: true },
+      title: { type: String, default: 'Certificate of Participation', trim: true },
+      statement: {
+        type: String,
+        default: 'This is to certify that [Student Name] has participated in [Assessment Name] held on [Issue Date] (Certificate No: [Certificate Number]).',
+        trim: true,
+      },
+      issuingOrganization: { type: String, default: 'Barrownz Learning Academy', trim: true },
+      authorizedSignatory: { type: String, default: 'Director, Barrownz Learning Academy', trim: true },
+    },
   },
   {
     timestamps: true,

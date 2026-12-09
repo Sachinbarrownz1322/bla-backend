@@ -1747,7 +1747,7 @@ export async function verifyEnrollmentRazorpayPayment(req, res, next) {
 
 export async function getRegistrationPayments(_req, res, next) {
   try {
-    const students = await User.find({ role: 'STUDENT', registrationFeePaid: true })
+    const students = await User.find({ roleName: 'STUDENT', registrationFeePaid: true })
       .select('name email phone registrationFeeAmount registrationFeePaid registrationFeePaidAt')
       .sort({ registrationFeePaidAt: -1 })
       .limit(200)

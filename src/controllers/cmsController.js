@@ -12,10 +12,26 @@ import {
   CmsAnnouncement,
   CmsPageSeo,
 } from '../models/CmsModels.js';
+import { CmsCourse } from '../models/CmsCourse.js';
+import { CmsJob } from '../models/CmsJob.js';
+import { JobApplication } from '../models/JobApplication.js';
+import crypto from 'node:crypto';
 import { AuditLog } from '../models/AuditLog.js';
 import { logAudit } from '../utils/auditLogger.js';
 
 const MODULE_REGISTRY = {
+  courses: {
+    model: CmsCourse,
+    label: 'Public Website Courses',
+    searchFields: ['title', 'slug', 'category', 'shortDescription'],
+    mediaPairs: [],
+  },
+  jobs: {
+    model: CmsJob,
+    label: 'Careers & Job Openings',
+    searchFields: ['title', 'slug', 'department', 'location', 'shortDescription'],
+    mediaPairs: [],
+  },
   hero: {
     model: CmsHeroSlide,
     label: 'Home Hero Slides',
@@ -565,6 +581,175 @@ export async function getPublicPageSeo(req, res, next) {
       .lean();
     if (seo?.ogImage?.url) seo.ogImageUrl = seo.ogImage.url;
     return res.status(200).json({ success: true, seo: seo || null });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+
+export async function getPublicCmsCourses(req, res, next) {
+  try {
+    const filter = { status: 'PUBLISHED', isDeleted: { $ne: true } };
+    if (req.query.category) filter.category = String(req.query.category).trim();
+    if (req.query.featured === 'true') filter.isFeatured = true;
+    const courses = await CmsCourse.find(filter)
+      .select('-createdBy -updatedBy -isDeleted -deletedAt')
+      .sort({ displayOrder: 1, createdAt: -1 })
+      .lean();
+    return res.json({ success: true, courses });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function getPublicCmsCourseBySlug(req, res, next) {
+  try {
+    const slug = String(req.params.slug || '').trim().toLowerCase();
+    const course = await CmsCourse.findOne({
+      slug,
+      status: 'PUBLISHED',
+      isDeleted: { $ne: true },
+    })
+      .select('-createdBy -updatedBy -isDeleted -deletedAt')
+      .lean();
+    if (!course) {
+      return res.status(404).json({ success: false, message: 'Course not found' });
+    }
+    return res.json({ success: true, course });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+
+export async function getPublicCareersJobs(req, res, next) {
+  try {
+    const filter = { status: 'PUBLISHED', isDeleted: { $ne: true } };
+    if (req.query.department) filter.department = String(req.query.department).trim();
+    if (req.query.location) filter.location = new RegExp(String(req.query.location).trim(), 'i');
+    if (req.query.type) filter.employmentType = String(req.query.type).trim();
+    if (req.query.search) {
+      const q = String(req.query.search).trim();
+      filter.$or = [
+        { title: new RegExp(q, 'i') },
+        { shortDescription: new RegExp(q, 'i') },
+        { department: new RegExp(q, 'i') },
+      ];
+    }
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
+    const skip = (page - 1) * limit;
+
+    const [jobs, total] = await Promise.all([
+      CmsJob.find(filter)
+        .select('-createdBy -updatedBy -isDeleted -deletedAt -lastSyncError -syncStatus -externalJobId')
+        .sort({ isFeatured: -1, createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      CmsJob.countDocuments(filter),
+    ]);
+
+    return res.json({ success: true, jobs, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function getPublicCareersJobBySlug(req, res, next) {
+  try {
+    const slug = String(req.params.slug || '').trim().toLowerCase();
+    const job = await CmsJob.findOne({ slug, status: 'PUBLISHED', isDeleted: { $ne: true } })
+      .select('-createdBy -updatedBy -isDeleted -deletedAt -lastSyncError -syncStatus -externalJobId')
+      .lean();
+    if (!job) {
+      return res.status(404).json({ success: false, message: 'Job not found' });
+    }
+    return res.json({ success: true, job });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function submitJobApplication(req, res, next) {
+  try {
+    const { jobId, applicantName, email, phone, currentLocation, experience, coverLetter, consentGiven } = req.body || {};
+    if (!jobId || !applicantName?.trim() || !email?.trim() || !phone?.trim()) {
+      return res.status(400).json({ success: false, message: 'Name, email, phone, and job are required.' });
+    }
+    if (!consentGiven) {
+      return res.status(400).json({ success: false, message: 'Privacy consent is required.' });
+    }
+    const job = await CmsJob.findOne({ _id: jobId, status: 'PUBLISHED', isDeleted: { $ne: true } }).lean();
+    if (!job) {
+      return res.status(404).json({ success: false, message: 'Job is no longer accepting applications.' });
+    }
+    const existing = await JobApplication.findOne({ job: job._id, email: email.trim().toLowerCase() }).lean();
+    if (existing) {
+      return res.status(409).json({ success: false, message: 'You have already applied for this position.' });
+    }
+    const appDoc = await JobApplication.create({
+      job: job._id,
+      jobTitle: job.title,
+      applicantName: applicantName.trim(),
+      email: email.trim().toLowerCase(),
+      phone: phone.trim(),
+      currentLocation: String(currentLocation || '').trim(),
+      experience: String(experience || '').trim(),
+      coverLetter: String(coverLetter || '').trim(),
+      consentGiven: true,
+    });
+    return res.status(201).json({ success: true, message: 'Application submitted successfully.', applicationId: appDoc._id });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function handleErpJobWebhook(req, res, next) {
+  try {
+    const secret = process.env.ERP_WEBHOOK_SECRET;
+    if (!secret) {
+      return res.status(503).json({ success: false, message: 'ERP webhook secret not configured.' });
+    }
+    const sig = String(req.headers['x-erp-signature'] || '');
+    const expected = crypto.createHmac('sha256', secret).update(JSON.stringify(req.body || {})).digest('hex');
+    if (!sig || sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
+      return res.status(401).json({ success: false, message: 'Invalid ERP webhook signature.' });
+    }
+    const { externalJobId, action = 'upsert', title, department, location, employmentType, workplaceMode, experienceRange, shortDescription, description, status } = req.body || {};
+    if (!externalJobId) {
+      return res.status(400).json({ success: false, message: 'externalJobId is required.' });
+    }
+    if (action === 'delete' || status === 'ARCHIVED') {
+      await CmsJob.findOneAndUpdate({ externalJobId }, { status: 'ARCHIVED', lastSyncedAt: new Date(), syncStatus: 'SYNCED' });
+      return res.json({ success: true, message: 'ERP job archived.' });
+    }
+    const slugBase = String(title || externalJobId).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    const doc = await CmsJob.findOneAndUpdate(
+      { externalJobId },
+      {
+        $set: {
+          title: title || 'Open Position',
+          slug: `${slugBase}-${String(externalJobId).toLowerCase().slice(-6)}`,
+          department: department || 'General',
+          location: location || 'Lucknow',
+          employmentType: employmentType || 'Full-Time',
+          workplaceMode: workplaceMode || 'On-site',
+          experienceRange: experienceRange || '0-2 Years',
+          shortDescription: shortDescription || '',
+          description: description || '',
+          status: ['DRAFT', 'PUBLISHED', 'CLOSED', 'ARCHIVED'].includes(status) ? status : 'PUBLISHED',
+          source: 'EXTERNAL_ERP',
+          externalJobId,
+          externalStatus: status || 'PUBLISHED',
+          lastSyncedAt: new Date(),
+          syncStatus: 'SYNCED',
+          lastSyncError: '',
+        },
+      },
+      { upsert: true, new: true }
+    );
+    return res.json({ success: true, jobId: doc._id });
   } catch (err) {
     return next(err);
   }

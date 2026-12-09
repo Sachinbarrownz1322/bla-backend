@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import crypto from 'crypto';
 import { Assessment } from '../models/Assessment.js';
 import { Question } from '../models/Question.js';
+import { Certificate } from '../models/Certificate.js';
 import { TestSubmission } from '../models/TestSubmission.js';
 import { Batch } from '../models/Batch.js';
 import { Course } from '../models/Course.js';
@@ -1239,6 +1240,39 @@ export async function submitAssessment(req, res, next) {
         session
       );
     });
+
+    if (!alreadySubmitted && assessment.certificateConfig?.enabled) {
+      const existingCert = await Certificate.findOne({
+        user: req.user.id,
+        assessment: assessment._id,
+        isDeleted: { $ne: true },
+      }).lean();
+      if (!existingCert) {
+        const certId = `BLA-CERT-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+        await Certificate.create({
+          certificateId: certId,
+          studentName: req.user.name || 'Student',
+          studentEmail: req.user.email || '',
+          user: req.user.id,
+          course: assessment.course || null,
+          courseTitle: assessment.courseName || assessment.title,
+          batch: assessment.batch || null,
+          assessment: assessment._id,
+          submission: finalSubmission?._id || null,
+          certificateType: assessment.certificateConfig.certificateType || 'PARTICIPATION',
+          issueDate: new Date(),
+          gradeOrScore: `${finalSubmission?.percentage ?? 0}%`,
+          verificationUrl: `/verify/${certId}`,
+          templateConfig: {
+            template: assessment.certificateConfig.template,
+            title: assessment.certificateConfig.title,
+            statement: assessment.certificateConfig.statement,
+            issuingOrganization: assessment.certificateConfig.issuingOrganization,
+            authorizedSignatory: assessment.certificateConfig.authorizedSignatory,
+          },
+        });
+      }
+    }
 
     if (alreadySubmitted) {
       return res.status(200).json({

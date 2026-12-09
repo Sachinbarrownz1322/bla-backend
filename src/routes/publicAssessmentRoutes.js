@@ -26,7 +26,10 @@ router.get('/:code', async (req, res, next) => {
     if (assessment.isEnabled === false || assessment.isActive === false || assessment.status === 'DISABLED' || assessment.status === 'ARCHIVED') {
       return res.status(403).json({ success: false, message: 'This assessment is currently disabled.' });
     }
-    const rawQuestions = await Question.find({ assessment: assessment._id }).sort({ order: 1, createdAt: 1 }).lean();
+    const rawQuestions = await Question.find({ assessment: assessment._id })
+      .select('questionText options marks')
+      .sort({ order: 1, createdAt: 1 })
+      .lean();
     const safeQuestions = rawQuestions.map((q, idx) => ({
       index: idx,
       _id: q._id,
@@ -65,7 +68,10 @@ router.post('/:code/submit', async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'Name, phone, and email are required.' });
     }
 
-    const questions = await Question.find({ assessment: assessment._id }).sort({ order: 1, createdAt: 1 }).lean();
+    const questions = await Question.find({ assessment: assessment._id })
+      .select('+correctOption')
+      .sort({ order: 1, createdAt: 1 })
+      .lean();
     let score = 0;
     let totalMarks = 0;
     questions.forEach((q, idx) => {

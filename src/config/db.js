@@ -9,7 +9,15 @@ const envPath = path.resolve(__dirname, '../../.env');
 
 dotenv.config({ path: envPath });
 
-const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/bla_db';
+const MONGODB_URI =
+  process.env.MONGODB_URI ||
+  (process.env.NODE_ENV === 'production'
+    ? null
+    : 'mongodb://127.0.0.1:27017/bla_db');
+
+if (!MONGODB_URI) {
+  throw new Error('MONGODB_URI must be configured when NODE_ENV=production');
+}
 
 let connectionPromise = null;
 let listenersAttached = false;

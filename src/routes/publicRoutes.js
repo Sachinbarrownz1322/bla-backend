@@ -15,6 +15,12 @@ import { otpRateLimiter, createRateLimiter } from '../middleware/rateLimit.js';
 import { validateBody } from '../middleware/validate.js';
 import {
   getPublicCmsBootstrap,
+  getPublicCmsCourses,
+  getPublicCmsCourseBySlug,
+  getPublicCareersJobs,
+  getPublicCareersJobBySlug,
+  submitJobApplication,
+  handleErpJobWebhook,
   getPublicGallery,
   getPublicMous,
   getPublicPlacements,
@@ -40,6 +46,12 @@ router.post('/reviews', reviewRateLimiter, validateBody(submitPublicReviewSchema
 
 // Public Published Website CMS Endpoints
 router.get('/cms/bootstrap', getPublicCmsBootstrap);
+router.get('/cms/courses', getPublicCmsCourses);
+router.get('/cms/courses/:slug', getPublicCmsCourseBySlug);
+router.get('/careers/jobs', getPublicCareersJobs);
+router.get('/careers/jobs/:slug', getPublicCareersJobBySlug);
+router.post('/careers/apply', submitJobApplication);
+router.post('/careers/erp-webhook', handleErpJobWebhook);
 router.get('/cms/gallery', getPublicGallery);
 router.get('/cms/mous', getPublicMous);
 router.get('/cms/placements', getPublicPlacements);

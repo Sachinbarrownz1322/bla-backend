@@ -60,7 +60,9 @@ function parseVideoUrl(urlStr) {
 async function getAuthorizedBatchIds(user) {
   if (['SUPER_ADMIN', 'ADMIN'].includes(user.roleName)) return null;
   if (user.roleName === 'TRAINER') {
-    const batches = await Batch.find({ trainer: user.id }).select('_id').lean();
+    const batches = await Batch.find({
+      $or: [{ trainer: user.id }, { coTrainers: user.id }],
+    }).select('_id').lean();
     return batches.map((b) => String(b._id));
   }
   if (user.roleName === 'STUDENT') {
@@ -326,12 +328,28 @@ export async function evaluateSubmission(req, res, next) {
     if (!(await assertBatchAccess(req.user, sub.assignment.batch))) {
       return res.status(403).json({ success: false, message: 'Not authorized to evaluate this submission.' });
     }
-    const marks = Number(req.body?.marksAwarded);
+    if (typeof req.body?.marksAwarded !== 'number') {
+      return res.status(400).json({ success: false, message: `Marks must be a number between 0 and ${sub.assignment.maximumMarks}.` });
+    }
+    const marks = req.body.marksAwarded;
     if (!Number.isFinite(marks) || marks < 0 || marks > sub.assignment.maximumMarks) {
       return res.status(400).json({ success: false, message: `Marks must be between 0 and ${sub.assignment.maximumMarks}.` });
     }
+    const feedback = String(req.body?.trainerFeedback || '').trim();
+    const alreadyEvaluated = sub.marksAwarded !== null
+      && sub.marksAwarded !== undefined
+      && sub.marksAwarded === marks
+      && sub.trainerFeedback === feedback
+      && String(sub.evaluatedBy || '') === String(req.user.id);
+    if (alreadyEvaluated) {
+      return res.status(200).json({
+        success: true,
+        duplicate: true,
+        submission: sub,
+      });
+    }
     sub.marksAwarded = marks;
-    sub.trainerFeedback = String(req.body?.trainerFeedback || '').trim();
+    sub.trainerFeedback = feedback;
     sub.evaluatedBy = req.user.id;
     sub.evaluatedAt = new Date();
     await sub.save();
