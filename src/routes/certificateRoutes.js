@@ -12,7 +12,12 @@ import {
   restoreDeletedCertificate,
   revokeCertificate,
   retryCertificateNotification,
+  getCertificateAdminSettings,
+  updateManualMode,
+  updateCertificateTemplate,
+  issueManualStudentCertificate,
 } from '../controllers/certificateController.js';
+import { issueManualStudentCertificateSchema, updateCertificateSettingsSchema, updateCertificateTemplateSchema } from '../validators/certificateAdminValidators.js';
 import {
   sendCertificateOtpSchema,
   verifyCertificateOtpSchema,
@@ -27,6 +32,11 @@ import { validateBody } from '../middleware/validate.js';
 const router = Router();
 
 router.use(authenticate);
+
+router.get('/admin-settings', authorizeRoles('ADMIN', 'SUPER_ADMIN'), getCertificateAdminSettings);
+router.patch('/manual-mode', authorizeRoles('ADMIN', 'SUPER_ADMIN'), validateBody(updateCertificateSettingsSchema), updateManualMode);
+router.put('/template', authorizeRoles('ADMIN', 'SUPER_ADMIN'), validateBody(updateCertificateTemplateSchema), updateCertificateTemplate);
+router.post('/manual-student', authorizeRoles('ADMIN', 'SUPER_ADMIN'), validateBody(issueManualStudentCertificateSchema), issueManualStudentCertificate);
 
 // Results (role-scoped in controller: Admin, Trainer, Student)
 router.get('/results', listResults);
@@ -49,7 +59,7 @@ router.post(
 router.get('/', authorizeRoles('ADMIN', 'SUPER_ADMIN', 'HR', 'STUDENT'), listCertificates);
 router.post(
   '/',
-  authorizeRoles('ADMIN', 'SUPER_ADMIN', 'HR'),
+  authorizeRoles('ADMIN', 'SUPER_ADMIN'),
   validateBody(issueCertificateSchema),
   issueCertificate
 );

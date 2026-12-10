@@ -2,6 +2,21 @@ import { z } from 'zod';
 
 const objectIdSchema = z.string().trim().regex(/^[0-9a-fA-F]{24}$/, 'Invalid ObjectId');
 
+const certificateConfigSchema = z
+  .object({
+    enabled: z.boolean().optional().default(false),
+    template: z.string().trim().max(120).optional().default('BLA_PARTICIPATION_DEFAULT'),
+    certificateType: z
+      .enum(['ASSESSMENT_PARTICIPATION', 'ACHIEVEMENT', 'MERIT'])
+      .optional()
+      .default('ASSESSMENT_PARTICIPATION'),
+    title: z.string().trim().max(200).optional().default('Certificate of Participation'),
+    statement: z.string().trim().max(1000).optional(),
+    issuingOrganization: z.string().trim().max(160).optional().default('Barrownz Learning Academy'),
+    authorizedSignatory: z.string().trim().max(160).optional().default('Director, Barrownz Learning Academy'),
+  })
+  .optional();
+
 export const createAssessmentSchema = z.object({
   title: z.string().trim().min(3, 'Title must be at least 3 characters').max(150),
   code: z
@@ -29,6 +44,7 @@ export const createAssessmentSchema = z.object({
   startTime: z.string().datetime().nullable().optional(),
   endTime: z.string().datetime().nullable().optional(),
   status: z.enum(['DRAFT', 'SCHEDULED', 'LIVE', 'COMPLETED', 'ARCHIVED']).optional().default('DRAFT'),
+  certificateConfig: certificateConfigSchema,
 });
 
 export const updateAssessmentSchema = z.object({
@@ -48,6 +64,7 @@ export const updateAssessmentSchema = z.object({
   startTime: z.string().datetime().nullable().optional(),
   endTime: z.string().datetime().nullable().optional(),
   status: z.enum(['DRAFT', 'SCHEDULED', 'LIVE', 'COMPLETED', 'ARCHIVED']).optional(),
+  certificateConfig: certificateConfigSchema,
 });
 
 const questionItemSchema = z.object({

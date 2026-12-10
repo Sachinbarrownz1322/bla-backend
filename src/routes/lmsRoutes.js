@@ -30,6 +30,6 @@ router.post('/assignments', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'TRAINER'), c
 router.get('/assignments/my-submissions', authorizeRoles('STUDENT'), listMySubmissions);
 router.post('/assignments/:id/submit', authorizeRoles('STUDENT'), lmsUpload.single('file'), submitAssignment);
 router.get('/assignments/:id/submissions', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'TRAINER'), listAssignmentSubmissions);
-router.patch('/submissions/:id/evaluate', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'TRAINER'), evaluateSubmission);
+router.patch('/submissions/:id/evaluate', authenticate, authorizeRoles('SUPER_ADMIN', 'ADMIN', 'TRAINER'), evaluateSubmission);
 
 export default router;

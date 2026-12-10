@@ -9,6 +9,11 @@ const CertificateSchema = new mongoose.Schema(
       uppercase: true,
       trim: true,
     }, // e.g., BLA-CERT-2026-98421
+    sourceType: { type: String, enum: ['REGISTERED_STUDENT_CERTIFICATE', 'MANUAL_STUDENT_CERTIFICATE'], default: 'REGISTERED_STUDENT_CERTIFICATE', immutable: true, index: true },
+    manualStudentSnapshot: { type: mongoose.Schema.Types.Mixed, default: null, immutable: true },
+    issuedContentSnapshot: { type: mongoose.Schema.Types.Mixed, default: null, immutable: true },
+    templateVersion: { type: Number, default: 1, immutable: true },
+    issuanceFingerprint: { type: String, default: undefined, select: false },
     studentName: {
       type: String,
       required: true,
@@ -62,7 +67,7 @@ const CertificateSchema = new mongoose.Schema(
     },
     certificateType: {
       type: String,
-      enum: ["TRAINING_COMPLETION", "INTERNSHIP", "WORKSHOP", "INDUSTRIAL_VISIT", "MERIT"],
+      enum: ["TRAINING_COMPLETION", "ASSESSMENT_PARTICIPATION", "ACHIEVEMENT", "WORKSHOP_PARTICIPATION", "SEMINAR_PARTICIPATION", "INTERNSHIP", "WORKSHOP", "INDUSTRIAL_VISIT", "MERIT"],
       default: "TRAINING_COMPLETION",
     },
     issueDate: {
@@ -81,6 +86,10 @@ const CertificateSchema = new mongoose.Schema(
       type: String,
       trim: true,
       default: "",
+    },
+    eventData: {
+      type: mongoose.Schema.Types.Mixed,
+      default: () => ({}),
     },
     notificationStatus: {
       type: String,
@@ -102,7 +111,7 @@ const CertificateSchema = new mongoose.Schema(
     },
     gradeOrScore: {
       type: String,
-      default: "A",
+      default: "",
     },
     category: {
       type: String,
@@ -163,6 +172,7 @@ CertificateSchema.index({ user: 1 });
 CertificateSchema.index({ otrProfile: 1 });
 CertificateSchema.index({ certificateType: 1 });
 CertificateSchema.index({ assessment: 1 }, { sparse: true });
+CertificateSchema.index({ issuanceFingerprint: 1 }, { unique: true, partialFilterExpression: { issuanceFingerprint: { $type: 'string' } } });
 
 export const Certificate = mongoose.models.Certificate || mongoose.model("Certificate", CertificateSchema);
 export default Certificate;

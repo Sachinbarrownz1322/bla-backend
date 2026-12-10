@@ -8,6 +8,7 @@ export * from "./Assessment.js";
 export * from "./Question.js";
 export * from "./TestSubmission.js";
 export * from "./Certificate.js";
+export * from "./CertificateSettings.js";
 export * from "./AuditLog.js";
 export * from "./Counter.js";
 export * from "./Attendance.js";

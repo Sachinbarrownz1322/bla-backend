@@ -313,7 +313,7 @@ test('Task 1: Student submits assignment, trainer & co-trainer evaluate, invalid
   // 8. Student sees saved marks and feedback
   const mySubsRes = await api('/api/assignments/my-submissions', { token: studentToken });
   assert.equal(mySubsRes.status, 200);
-  const found = (mySubsRes.json?.submissions || []).find((s) => String(s._id) === String(submissionId));
+  const found = (mySubsRes.json?.items || []).find((s) => String(s._id) === String(submissionId));
   assert.ok(found);
   assert.equal(found.marksAwarded, 45);
   assert.equal(found.trainerFeedback, 'Updated by co-trainer');

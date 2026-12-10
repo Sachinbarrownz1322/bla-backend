@@ -1241,7 +1241,9 @@ export async function submitAssessment(req, res, next) {
       );
     });
 
-    if (!alreadySubmitted && assessment.certificateConfig?.enabled) {
+    const configuredCertificateType = assessment.certificateConfig?.certificateType || 'ASSESSMENT_PARTICIPATION';
+    const shouldAutoIssueCertificate = configuredCertificateType !== 'ACHIEVEMENT' || Boolean(finalSubmission?.isPassed);
+    if (!alreadySubmitted && assessment.certificateConfig?.enabled && shouldAutoIssueCertificate) {
       const existingCert = await Certificate.findOne({
         user: req.user.id,
         assessment: assessment._id,
@@ -1259,10 +1261,12 @@ export async function submitAssessment(req, res, next) {
           batch: assessment.batch || null,
           assessment: assessment._id,
           submission: finalSubmission?._id || null,
-          certificateType: assessment.certificateConfig.certificateType || 'PARTICIPATION',
+          certificateType: configuredCertificateType,
           issueDate: new Date(),
-          gradeOrScore: `${finalSubmission?.percentage ?? 0}%`,
-          verificationUrl: `/verify/${certId}`,
+          gradeOrScore: configuredCertificateType === 'ACHIEVEMENT' ? `${finalSubmission?.percentage ?? 0}%` : '',
+          eventData: { assessmentName: assessment.title || assessment.courseName || 'Assessment', eventDate: finalSubmission?.submittedAt ? new Date(finalSubmission.submittedAt).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10), score: configuredCertificateType === 'ACHIEVEMENT' ? `${finalSubmission?.percentage ?? 0}%` : '', grade: configuredCertificateType === 'ACHIEVEMENT' ? (finalSubmission?.grade || '') : '', achievement: configuredCertificateType === 'ACHIEVEMENT' ? 'Assessment achievement' : '' },
+          verificationUrl: `${(process.env.ALLOWED_ORIGINS || 'http://localhost:3000').split(',')[0].trim()}/Home/VerifyCertificate?id=${encodeURIComponent(certId)}`,
+          issuedContentSnapshot: { certificateId: certId, studentName: req.user.name || 'Student', courseTitle: '', certificateType: configuredCertificateType, eventData: { assessmentName: assessment.title || assessment.courseName || 'Assessment', eventDate: finalSubmission?.submittedAt ? new Date(finalSubmission.submittedAt).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10), score: configuredCertificateType === 'ACHIEVEMENT' ? `${finalSubmission?.percentage ?? 0}%` : '', grade: configuredCertificateType === 'ACHIEVEMENT' ? (finalSubmission?.grade || '') : '', achievement: configuredCertificateType === 'ACHIEVEMENT' ? 'Assessment achievement' : '' }, gradeOrScore: configuredCertificateType === 'ACHIEVEMENT' ? `${finalSubmission?.percentage ?? 0}%` : '', verificationUrl: `${(process.env.ALLOWED_ORIGINS || 'http://localhost:3000').split(',')[0].trim()}/Home/VerifyCertificate?id=${encodeURIComponent(certId)}` },
           templateConfig: {
             template: assessment.certificateConfig.template,
             title: assessment.certificateConfig.title,

@@ -11,6 +11,103 @@ import { Notification } from '../models/Notification.js';
 import { generateCertificateId } from '../utils/certificateGenerator.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { sendEmail, getEmailHealthStatus } from '../utils/messaging.js';
+import { CertificateSettings } from '../models/CertificateSettings.js';
+import { DEFAULT_CERTIFICATE_TEMPLATES, getCertificateTemplate, getCertificateTemplateVersion, isTrainingCertificateType, resolveCertificateTemplate } from '../utils/certificateTemplates.js';
+import { validateTrainingDuration } from '../utils/trainingDuration.js';
+
+const DEFAULT_CERTIFICATE_TEMPLATE = DEFAULT_CERTIFICATE_TEMPLATES.TRAINING_COMPLETION;
+
+export async function getCertificateAdminSettings(_req, res, next) {
+  try {
+    let settings = await CertificateSettings.findOne({ key: 'global' }).lean();
+    if (!settings) settings = await CertificateSettings.create({ key: 'global', templateConfig: DEFAULT_CERTIFICATE_TEMPLATE });
+    return res.json({ success: true, settings: { ...settings, templateConfig: settings.templateConfig || DEFAULT_CERTIFICATE_TEMPLATE,
+      templateConfigs: { ...DEFAULT_CERTIFICATE_TEMPLATES, ...(settings.templateConfigs || {}) } } });
+  } catch (err) { return next(err); }
+}
+
+export async function updateManualMode(req, res, next) {
+  try {
+    const settings = await CertificateSettings.findOneAndUpdate({ key: 'global' }, { $set: {
+      manualStudentCertificateEnabled: req.body.manualStudentCertificateEnabled,
+      manualModeUpdatedBy: req.user.id, manualModeUpdatedAt: new Date(),
+    }, $setOnInsert: { templateConfig: DEFAULT_CERTIFICATE_TEMPLATE } }, { upsert: true, new: true, setDefaultsOnInsert: true });
+    await logAudit({ req, actor: req.user.id, actorEmail: req.user.email, role: req.user.roleName,
+      action: 'MANUAL_STUDENT_CERTIFICATE_MODE_CHANGED', targetCollection: 'certificate_settings', targetId: settings._id,
+      details: { enabled: settings.manualStudentCertificateEnabled } });
+    return res.json({ success: true, settings });
+  } catch (err) { return next(err); }
+}
+
+export async function updateCertificateTemplate(req, res, next) {
+  try {
+    const old = await CertificateSettings.findOne({ key: 'global' });
+    const type = req.body.certificateType || 'TRAINING_COMPLETION';
+    const version = getCertificateTemplateVersion(old, type) + 1;
+    const settings = await CertificateSettings.findOneAndUpdate({ key: 'global' }, { $set: {
+      templateConfig: type === 'TRAINING_COMPLETION' ? req.body.templateConfig : (old?.templateConfig || DEFAULT_CERTIFICATE_TEMPLATE),
+      [`templateConfigs.${type}`]: req.body.templateConfig, [`templateVersions.${type}`]: version,
+      templateVersion: type === 'TRAINING_COMPLETION' ? version : (old?.templateVersion || 1),
+      templateUpdatedBy: req.user.id, templateUpdatedAt: new Date(),
+    } }, { upsert: true, new: true, setDefaultsOnInsert: true });
+    await logAudit({ req, actor: req.user.id, actorEmail: req.user.email, role: req.user.roleName,
+      action: 'CERTIFICATE_TEMPLATE_UPDATED', targetCollection: 'certificate_settings', targetId: settings._id,
+      details: { templateVersion: version, certificateType: type } });
+    return res.json({ success: true, settings });
+  } catch (err) { return next(err); }
+}
+
+export async function issueManualStudentCertificate(req, res, next) {
+  try {
+    const settings = await CertificateSettings.findOne({ key: 'global' }).lean();
+    if (!settings?.manualStudentCertificateEnabled) return res.status(403).json({ success: false, message: 'Manual student certificate mode is disabled' });
+    const data = req.body;
+    const certificateType = data.certificateType || 'TRAINING_COMPLETION';
+    const training = isTrainingCertificateType(certificateType);
+    const hasScore = ['ACHIEVEMENT', 'MERIT'].includes(certificateType);
+    const templateConfig = data.templateConfig || getCertificateTemplate(settings, certificateType);
+    if (training) {
+      const mismatch = validateTrainingDuration(data.trainingStartDate, data.trainingEndDate, data.duration);
+      if (!mismatch.valid) return res.status(400).json({ success: false, message: mismatch.message });
+    }
+    const certificateId = await generateCertificateId();
+    const websiteOrigin = (process.env.ALLOWED_ORIGINS || 'http://localhost:3000').split(',')[0].trim();
+    const verificationUrl = `${websiteOrigin}/Home/VerifyCertificate?id=${encodeURIComponent(certificateId)}`;
+    const manualStudentSnapshot = {
+      studentName: data.studentName, courseName: training ? data.courseTitle : '', duration: training ? data.duration : '',
+      trainingStartDate: training ? data.trainingStartDate : null, trainingEndDate: training ? data.trainingEndDate : null,
+      certificateType, eventData: data.eventData || {}, gradeOrScore: hasScore ? (data.gradeOrScore || data.eventData?.grade || '') : '',
+      issueDate: data.issueDate, studentEmail: data.studentEmail || '', contactNumber: data.contactNumber || '',
+      institutionName: data.institutionName || '', remarks: data.remarks || '',
+    };
+    const issuedTemplateConfig = resolveCertificateTemplate(templateConfig, {
+      studentName: data.studentName, courseName: training ? data.courseTitle : '', trainingDuration: training ? data.duration : '',
+      startDate: data.trainingStartDate, endDate: data.trainingEndDate, issueDate: data.issueDate,
+      certificateId, qrCode: verificationUrl, ...(data.eventData || {}),
+    }, certificateType);
+    const issuanceFingerprint = crypto.createHash('sha256').update([
+      data.studentName.trim().toLowerCase(), certificateType, JSON.stringify(data.eventData || {}), training ? data.courseTitle : '',
+      training ? data.trainingStartDate : '', training ? data.trainingEndDate : '', data.issueDate,
+    ].join('|')).digest('hex');
+    const templateVersion = getCertificateTemplateVersion(settings, certificateType);
+    const issuedContentSnapshot = { ...manualStudentSnapshot, certificateId, templateConfig: issuedTemplateConfig, templateVersion,
+      themeConfig: data.themeConfig || null, verificationUrl };
+    const certificate = await Certificate.create({ certificateId, sourceType: 'MANUAL_STUDENT_CERTIFICATE',
+      manualStudentSnapshot, issuedContentSnapshot, templateVersion, issuanceFingerprint,
+      studentName: data.studentName, studentEmail: data.studentEmail || '', courseTitle: training ? data.courseTitle : '',
+      duration: training ? data.duration : '', trainingStartDate: training ? new Date(`${data.trainingStartDate}T00:00:00.000Z`) : null,
+      trainingEndDate: training ? new Date(`${data.trainingEndDate}T00:00:00.000Z`) : null, issueDate: new Date(`${data.issueDate}T00:00:00.000Z`),
+      certificateType, eventData: data.eventData || {}, gradeOrScore: manualStudentSnapshot.gradeOrScore, themeConfig: data.themeConfig || null, templateConfig: issuedTemplateConfig,
+      verificationUrl, qrCodeData: verificationUrl, issuedBy: req.user.id, user: null, otrProfile: null, course: null });
+    await logAudit({ req, actor: req.user.id, actorEmail: req.user.email, role: req.user.roleName,
+      action: 'MANUAL_STUDENT_CERTIFICATE_ISSUED', targetCollection: 'certificates', targetId: certificate._id,
+      details: { certificateId, sourceType: 'MANUAL_STUDENT_CERTIFICATE', certificateType } });
+    return res.status(201).json({ success: true, certificate });
+  } catch (err) {
+    if (err?.code === 11000) return res.status(409).json({ success: false, message: err?.keyPattern?.issuanceFingerprint ? 'A manual certificate with these student, course, and training dates has already been issued.' : 'Certificate ID collision. Please retry.' });
+    return next(err);
+  }
+}
 
 export async function listResults(req, res, next) {
   try {
@@ -298,6 +395,7 @@ export async function issueCertificate(req, res, next) {
       trainingStartDate,
       trainingEndDate,
       duration,
+      eventData,
       category,
       themeConfig,
       templateConfig,
@@ -319,15 +417,25 @@ export async function issueCertificate(req, res, next) {
       }
     }
 
-    const resolvedName = otr?.fullName || student?.name || manualStudentName;
+    if (!student || student.roleName !== 'STUDENT' || !student.isActive) {
+      return res.status(400).json({ success: false, message: 'A valid active registered STUDENT account is required' });
+    }
+
+    const resolvedName = otr?.fullName || student.name || manualStudentName;
     const resolvedEmail = student?.email || manualStudentEmail || '';
-    const resolvedCourseTitle = course?.title || manualCourseTitle;
+    const isTraining = isTrainingCertificateType(certificateType);
+    const hasScore = ['ACHIEVEMENT', 'MERIT'].includes(certificateType);
+    const resolvedCourseTitle = isTraining ? (course?.title || manualCourseTitle) : '';
 
     if (!resolvedName) {
       return res.status(400).json({ success: false, message: 'Student name or valid studentId is required' });
     }
-    if (!resolvedCourseTitle) {
+    if (isTraining && !resolvedCourseTitle) {
       return res.status(400).json({ success: false, message: 'Course title or valid courseId is required' });
+    }
+    if (isTraining) {
+      const mismatch = validateTrainingDuration(trainingStartDate, trainingEndDate, duration);
+      if (!mismatch.valid) return res.status(400).json({ success: false, message: mismatch.message });
     }
 
     if (otp) {
@@ -392,8 +500,23 @@ export async function issueCertificate(req, res, next) {
     const websiteOrigin = (process.env.ALLOWED_ORIGINS || 'http://localhost:3000').split(',')[0].trim();
     const verificationUrl = `${websiteOrigin}/Home/VerifyCertificate?id=${encodeURIComponent(certificateId)}`;
 
+    const settings = await CertificateSettings.findOne({ key: 'global' }).lean();
+    const typeTemplate = templateConfig || getCertificateTemplate(settings, certificateType);
+    const issuedTemplateConfig = resolveCertificateTemplate(typeTemplate, {
+      studentName: resolvedName, courseName: resolvedCourseTitle, trainingDuration: isTraining ? (duration || '') : '',
+      startDate: trainingStartDate ? new Date(trainingStartDate).toISOString().slice(0, 10) : '',
+      endDate: trainingEndDate ? new Date(trainingEndDate).toISOString().slice(0, 10) : '',
+      issueDate: issueDate || new Date().toISOString().slice(0, 10), certificateId, qrCode: verificationUrl, ...(eventData || {}),
+    }, certificateType);
+    const templateVersion = getCertificateTemplateVersion(settings, certificateType);
+    const issuedContentSnapshot = { certificateId, studentName: resolvedName, courseName: resolvedCourseTitle,
+      duration: isTraining ? (duration || '') : '', trainingStartDate: isTraining ? (trainingStartDate || null) : null, trainingEndDate: isTraining ? (trainingEndDate || null) : null,
+      certificateType, eventData: eventData || {}, gradeOrScore: hasScore ? (gradeOrScore || eventData?.grade || '') : '',
+      issueDate: issueDate || new Date(), templateConfig: issuedTemplateConfig, themeConfig: themeConfig || null,
+      templateVersion, verificationUrl };
     const certificate = await Certificate.create({
       certificateId,
+      sourceType: 'REGISTERED_STUDENT_CERTIFICATE', issuedContentSnapshot, templateVersion,
       studentName: resolvedName,
       studentEmail: resolvedEmail,
       studentCustomId: studentCustomId || otr?.otrNumber || '',
@@ -405,14 +528,15 @@ export async function issueCertificate(req, res, next) {
       assessment: assessmentId || null,
       submission: submissionId || null,
       certificateType,
-      gradeOrScore,
+      gradeOrScore: hasScore ? (gradeOrScore || eventData?.grade || '') : '',
+      eventData: eventData || {},
       category: category || 'General Academic',
       themeConfig: themeConfig || null,
-      templateConfig: templateConfig || null,
+      templateConfig: issuedTemplateConfig,
       issueDate: issueDate ? new Date(issueDate) : new Date(),
-      trainingStartDate: trainingStartDate ? new Date(trainingStartDate) : null,
+      trainingStartDate: isTraining && trainingStartDate ? new Date(trainingStartDate) : null,
       trainingEndDate: trainingEndDate ? new Date(trainingEndDate) : null,
-      duration: duration || '',
+      duration: isTraining ? (duration || '') : '',
       verificationUrl,
       qrCodeData: verificationUrl,
       issuedBy: req.user.id,
@@ -499,6 +623,10 @@ export async function updateCertificate(req, res, next) {
     const certificate = await Certificate.findOne({ _id: req.params.id, isDeleted: { $ne: true } });
     if (!certificate) {
       return res.status(404).json({ success: false, message: 'Certificate not found' });
+    }
+
+    if (certificate.issuedContentSnapshot || certificate.sourceType === 'MANUAL_STUDENT_CERTIFICATE') {
+      return res.status(409).json({ success: false, message: 'Issued certificate content is immutable. Revoke and issue a corrected certificate.' });
     }
 
     const {
@@ -698,10 +826,12 @@ export async function verifyCertificatePublic(req, res, next) {
         courseCode: certificate.course?.code || '',
         batchName: certificate.batch?.name || null,
         certificateType: certificate.certificateType,
-        gradeOrScore: certificate.gradeOrScore,
-        duration: certificate.duration || certificate.course?.duration || '',
-        trainingStartDate: certificate.trainingStartDate || null,
-        trainingEndDate: certificate.trainingEndDate || null,
+        category: certificate.category || '',
+        gradeOrScore: ['ACHIEVEMENT', 'MERIT'].includes(certificate.certificateType) ? certificate.gradeOrScore : '',
+        eventData: certificate.eventData || certificate.issuedContentSnapshot?.eventData || {},
+        duration: isTrainingCertificateType(certificate.certificateType) ? (certificate.duration || certificate.course?.duration || '') : '',
+        trainingStartDate: isTrainingCertificateType(certificate.certificateType) ? (certificate.trainingStartDate || null) : null,
+        trainingEndDate: isTrainingCertificateType(certificate.certificateType) ? (certificate.trainingEndDate || null) : null,
         studentStream: certificate.templateConfig?.studentStream || '',
         studentCollege: certificate.templateConfig?.studentCollege || '',
         themeConfig: certificate.themeConfig || null,

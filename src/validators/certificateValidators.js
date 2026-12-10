@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { addCertificateIssueRefinements, certificateEventDataSchema, certificateTypeSchema } from './certificateInputValidation.js';
 
 const objectIdSchema = z.string().trim().regex(/^[0-9a-fA-F]{24}$/, 'Invalid ObjectId');
 
@@ -24,18 +25,22 @@ export const issueCertificateSchema = z.object({
   batchId: objectIdSchema.nullable().optional(),
   assessmentId: objectIdSchema.nullable().optional(),
   submissionId: objectIdSchema.nullable().optional(),
-  certificateType: z
-    .enum(['TRAINING_COMPLETION', 'INTERNSHIP', 'WORKSHOP', 'INDUSTRIAL_VISIT', 'MERIT'])
-    .default('TRAINING_COMPLETION'),
-  gradeOrScore: z.string().trim().min(1).max(30).default('A'),
-  issueDate: z.string().optional(),
-  trainingStartDate: z.string().nullable().optional(),
-  trainingEndDate: z.string().nullable().optional(),
+  certificateType: certificateTypeSchema.default('TRAINING_COMPLETION'),
+  gradeOrScore: z.string().trim().max(60).optional().default(''),
+  issueDate: z.string().date().optional(),
+  trainingStartDate: z.string().date().nullable().optional(),
+  trainingEndDate: z.string().date().nullable().optional(),
   duration: z.string().trim().max(100).optional().default(''),
   category: z.string().trim().max(80).optional(),
+  eventData: certificateEventDataSchema,
   themeConfig: z.record(z.any()).nullable().optional(),
   templateConfig: z.record(z.any()).nullable().optional(),
   allowAdditional: z.boolean().optional().default(false),
+}).superRefine((v, context) => {
+  if (v.trainingStartDate && v.trainingEndDate && new Date(`${v.trainingEndDate}T00:00:00.000Z`) < new Date(`${v.trainingStartDate}T00:00:00.000Z`)) {
+    context.addIssue({ code: 'custom', path: ['trainingEndDate'], message: 'Training end date cannot be earlier than start date.' });
+  }
+  addCertificateIssueRefinements(v, context);
 });
 
 export const revokeCertificateSchema = z.object({
