@@ -9,10 +9,12 @@ import { Role } from '../src/models/Role.js';
 import { Course } from '../src/models/Course.js';
 import { Certificate } from '../src/models/Certificate.js';
 import { CertificateSettings } from '../src/models/CertificateSettings.js';
+import { Assessment } from '../src/models/Assessment.js';
 import { AuditLog } from '../src/models/AuditLog.js';
 import { EnrollmentFee } from '../src/models/EnrollmentFee.js';
 import authRoutes from '../src/routes/authRoutes.js';
 import certificateRoutes from '../src/routes/certificateRoutes.js';
+import assessmentRoutes from '../src/routes/assessmentRoutes.js';
 import { verifyCertificatePublic } from '../src/controllers/certificateController.js';
 import { hashPassword } from '../src/utils/password.js';
 
@@ -61,6 +63,7 @@ test.before(async () => {
   app.use(express.json());
   app.use('/api/auth', authRoutes);
   app.use('/api/certificates', certificateRoutes);
+  app.use('/api/assessments', assessmentRoutes);
   app.get('/api/public/verify-certificate/:certificateId', verifyCertificatePublic);
   app.use((err, _req, res, _next) => res.status(err.statusCode || 500).json({ success: false, message: err.message || 'Internal Server Error' }));
   server = http.createServer(app);
@@ -78,6 +81,70 @@ test.before(async () => {
   await User.create({ name: 'Inactive QA Student', email: 'inactive-student@certificate-qa.test', phone: '9876543299', passwordHash, role: roles.STUDENT._id, roleName: 'STUDENT', isActive: false });
   course = await Course.create({ code: 'CERT-QA-01', title: 'Certificate QA Course', slug: 'certificate-qa-course', category: 'Web Development', durationWeeks: 4, fee: { amount: 0, currency: 'INR' } });
   for (const roleName of Object.keys(users)) tokens[roleName] = await login(users[roleName].email, 'QA-Only-Password-2026!');
+});
+
+test('assessment certificateConfig create, update, read, and invalid-type validation', async () => {
+  const create = await request('/api/assessments', {
+    method: 'POST',
+    token: tokens.ADMIN,
+    body: {
+      title: 'Certificate Config QA',
+      code: 'CERT-CFG-QA',
+      courseId: String(course._id),
+      courseName: course.title,
+      durationMinutes: 30,
+      totalMarks: 100,
+      passingPercentage: 60,
+      certificateConfig: {
+        enabled: true,
+        template: 'BLA_PARTICIPATION_DEFAULT',
+        certificateType: 'MERIT',
+        title: 'Certificate of Merit',
+        issuingOrganization: 'Barrownz Learning Academy',
+        authorizedSignatory: 'Director, Barrownz Learning Academy',
+      },
+    },
+  });
+  assert.equal(create.status, 201, JSON.stringify(create.json));
+  const assessmentId = create.json.assessment._id;
+  assert.equal(create.json.assessment.certificateConfig.certificateType, 'MERIT');
+
+  const update = await request(`/api/assessments/${assessmentId}`, {
+    method: 'PATCH',
+    token: tokens.ADMIN,
+    body: {
+      certificateConfig: {
+        enabled: true,
+        template: 'BLA_PARTICIPATION_DEFAULT',
+        certificateType: 'ACHIEVEMENT',
+        title: 'Certificate of Achievement',
+        issuingOrganization: 'Barrownz Learning Academy',
+        authorizedSignatory: 'Director, Barrownz Learning Academy',
+      },
+    },
+  });
+  assert.equal(update.status, 200, JSON.stringify(update.json));
+
+  const read = await request(`/api/assessments/${assessmentId}`, { token: tokens.ADMIN });
+  assert.equal(read.status, 200);
+  assert.equal(read.json.assessment.certificateConfig.certificateType, 'ACHIEVEMENT');
+
+  const persisted = await Assessment.findById(assessmentId).lean();
+  assert.equal(persisted.certificateConfig.certificateType, 'ACHIEVEMENT');
+
+  const invalid = await request('/api/assessments', {
+    method: 'POST',
+    token: tokens.ADMIN,
+    body: {
+      title: 'Invalid Certificate Config QA',
+      code: 'CERT-CFG-INVALID',
+      durationMinutes: 30,
+      totalMarks: 100,
+      passingPercentage: 60,
+      certificateConfig: { enabled: true, certificateType: 'PARTICIPATION' },
+    },
+  });
+  assert.equal(invalid.status, 400);
 });
 
 test.after(async () => {
@@ -104,14 +171,29 @@ test('manual and registered certificates are isolated, authorized, snapshotted, 
   assert.equal(disabledIssue.status, 403);
   const unauthToggle = await request('/api/certificates/manual-mode', { method: 'PATCH', body: { manualStudentCertificateEnabled: true } });
   assert.equal(unauthToggle.status, 401);
-  for (const role of ['HR', 'TRAINER', 'STUDENT']) {
+  for (const role of ['TRAINER', 'STUDENT']) {
     const denied = await request('/api/certificates/manual-mode', { method: 'PATCH', token: tokens[role], body: { manualStudentCertificateEnabled: true } });
     assert.equal(denied.status, 403, `${role} cannot enable manual mode`);
     assert.equal((await request('/api/certificates/admin-settings', { token: tokens[role] })).status, 403, `${role} cannot manage certificate settings`);
     assert.equal((await request('/api/certificates/template', { method: 'PUT', token: tokens[role], body: { templateConfig: {} } })).status, 403, `${role} cannot update templates`);
   }
-  const hrIssueDenied = await request('/api/certificates', { method: 'POST', token: tokens.HR, body: { studentId: String(users.STUDENT._id), courseId: String(course._id) } });
-  assert.equal(hrIssueDenied.status, 403);
+  const hrIssue = await request('/api/certificates', {
+    method: 'POST',
+    token: tokens.HR,
+    body: {
+      studentId: String(users.STUDENT._id),
+      courseId: String(course._id),
+      certificateType: 'MERIT',
+      gradeOrScore: '92%',
+      issueDate: '2026-02-01',
+      eventData: { assessmentName: 'QA Assessment', eventDate: '2026-01-31', score: '92%', grade: 'A' },
+    },
+  });
+  assert.equal(hrIssue.status, 201);
+  const hrIssuedCert = hrIssue.json.certificate;
+  const meritVerify = await request(`/api/public/verify-certificate/${hrIssuedCert.certificateId}`);
+  assert.equal(meritVerify.status, 200);
+  assert.equal(meritVerify.json.certificate.gradeOrScore, '92%');
 
   const enabled = await request('/api/certificates/manual-mode', { method: 'PATCH', token: tokens.ADMIN, body: { manualStudentCertificateEnabled: true } });
   assert.equal(enabled.status, 200);
@@ -162,7 +244,7 @@ test('manual and registered certificates are isolated, authorized, snapshotted, 
 
   const registeredDenied = await request('/api/certificates', { method: 'POST', token: tokens.ADMIN, body: { studentId: String(users.HR._id), courseId: String(course._id) } });
   assert.equal(registeredDenied.status, 400);
-  for (const role of ['HR', 'TRAINER', 'STUDENT']) {
+  for (const role of ['TRAINER', 'STUDENT']) {
     const manualDenied = await request('/api/certificates/manual-student', { method: 'POST', token: tokens[role], body: manual });
     assert.equal(manualDenied.status, 403, `${role} cannot issue manual certificates`);
     const denied = await request('/api/certificates', { method: 'POST', token: tokens[role], body: { studentId: String(users.STUDENT._id), courseId: String(course._id) } });
@@ -194,6 +276,16 @@ test('manual and registered certificates are isolated, authorized, snapshotted, 
     assert.equal(verified.json.verified, true);
     assert.equal(verified.json.certificate.certificateId, cert.certificateId);
   }
+  const revoke = await request(`/api/certificates/${manualCert._id}/revoke`, {
+    method: 'PATCH',
+    token: tokens.ADMIN,
+    body: { isRevoked: true, revocationReason: 'QA revoked certificate verification test' },
+  });
+  assert.equal(revoke.status, 200);
+  const revokedVerify = await request(`/api/public/verify-certificate/${manualCert.certificateId}`);
+  assert.equal(revokedVerify.status, 200);
+  assert.equal(revokedVerify.json.verified, false);
+  assert.equal(revokedVerify.json.certificate.isRevoked, true);
   const invalidVerify = await request('/api/public/verify-certificate/NOT-A-REAL-CERT-ID');
   assert.equal(invalidVerify.status, 404);
 
