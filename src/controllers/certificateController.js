@@ -457,14 +457,16 @@ export async function issueCertificate(req, res, next) {
       await otpRecord.save();
     }
 
-    if (student && course && !allowAdditional) {
+    if (student && !allowAdditional) {
       const duplicateQuery = {
         user: student._id,
-        course: course._id,
         certificateType,
         isRevoked: false,
+        isDeleted: { $ne: true },
       };
+      if (course) duplicateQuery.course = course._id;
       if (assessmentId) duplicateQuery.assessment = assessmentId;
+      if (submissionId) duplicateQuery.submission = submissionId;
 
       const existing = await Certificate.findOne(duplicateQuery).lean();
       if (existing) {
@@ -509,6 +511,17 @@ export async function issueCertificate(req, res, next) {
       issueDate: issueDate || new Date().toISOString().slice(0, 10), certificateId, qrCode: verificationUrl, ...(eventData || {}),
     }, certificateType);
     const templateVersion = getCertificateTemplateVersion(settings, certificateType);
+    const issuanceFingerprint = crypto.createHash('sha256').update([
+      'MANUAL_ISSUE',
+      String(student?._id || resolvedEmail || resolvedName),
+      certificateType,
+      String(assessmentId || ''),
+      String(submissionId || ''),
+      String(course?._id || manualCourseTitle || ''),
+      isTraining ? String(trainingStartDate || '') : '',
+      isTraining ? String(trainingEndDate || '') : '',
+      String(issueDate || ''),
+    ].join('|')).digest('hex');
     const issuedContentSnapshot = { certificateId, studentName: resolvedName, courseName: resolvedCourseTitle,
       duration: isTraining ? (duration || '') : '', trainingStartDate: isTraining ? (trainingStartDate || null) : null, trainingEndDate: isTraining ? (trainingEndDate || null) : null,
       certificateType, eventData: eventData || {}, gradeOrScore: hasScore ? (gradeOrScore || eventData?.grade || '') : '',
@@ -517,6 +530,7 @@ export async function issueCertificate(req, res, next) {
     const certificate = await Certificate.create({
       certificateId,
       sourceType: 'REGISTERED_STUDENT_CERTIFICATE', issuedContentSnapshot, templateVersion,
+      issuanceFingerprint,
       studentName: resolvedName,
       studentEmail: resolvedEmail,
       studentCustomId: studentCustomId || otr?.otrNumber || '',

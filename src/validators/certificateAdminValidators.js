@@ -14,6 +14,7 @@ const manualStudentCertificateSchema = z.object({
   contactNumber: z.string().trim().max(30).optional().default(''),
   institutionName: z.string().trim().max(160).optional().default(''),
   remarks: z.string().trim().max(500).optional().default(''),
+  gradeOrScore: z.string().trim().max(60).optional().default(''),
   themeConfig: z.record(z.unknown()).optional(),
   templateConfig: z.record(z.unknown()).optional(),
   eventData: certificateEventDataSchema,

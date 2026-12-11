@@ -371,6 +371,7 @@ export async function createAssessment(req, res, next) {
       startTime,
       endTime,
       status,
+      certificateConfig,
     } = req.body;
 
     let course = null;
@@ -435,6 +436,7 @@ export async function createAssessment(req, res, next) {
       endTime: endTime ? new Date(endTime) : null,
       status,
       createdBy: req.user.id,
+      certificateConfig: certificateConfig || undefined,
     });
 
     await logAudit({
@@ -482,6 +484,7 @@ export async function updateAssessment(req, res, next) {
       'negativeMarking',
       'instructions',
       'status',
+      'certificateConfig',
     ];
     for (const field of updatableFields) {
       if (req.body[field] !== undefined) {
@@ -1242,17 +1245,32 @@ export async function submitAssessment(req, res, next) {
     });
 
     const configuredCertificateType = assessment.certificateConfig?.certificateType || 'ASSESSMENT_PARTICIPATION';
-    const shouldAutoIssueCertificate = configuredCertificateType !== 'ACHIEVEMENT' || Boolean(finalSubmission?.isPassed);
-    if (!alreadySubmitted && assessment.certificateConfig?.enabled && shouldAutoIssueCertificate) {
+    const requiresPassing = ['ACHIEVEMENT', 'MERIT'].includes(configuredCertificateType);
+    const shouldAutoIssueCertificate = !requiresPassing || (
+      Boolean(finalSubmission?.isPassed)
+      && Number(finalSubmission?.percentage || 0) >= Number(assessment.passingPercentage || 0)
+    );
+    if (assessment.certificateConfig?.enabled && shouldAutoIssueCertificate) {
       const existingCert = await Certificate.findOne({
         user: req.user.id,
         assessment: assessment._id,
+        certificateType: configuredCertificateType,
         isDeleted: { $ne: true },
       }).lean();
       if (!existingCert) {
         const certId = `BLA-CERT-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-        await Certificate.create({
+        const issuanceFingerprint = crypto.createHash('sha256').update([
+          'AUTO_ASSESSMENT',
+          String(req.user.id),
+          String(assessment._id),
+          configuredCertificateType,
+          String(finalSubmission?._id || ''),
+        ].join('|')).digest('hex');
+        try {
+          await Certificate.create({
           certificateId: certId,
+          sourceType: 'REGISTERED_STUDENT_CERTIFICATE',
+          issuanceFingerprint,
           studentName: req.user.name || 'Student',
           studentEmail: req.user.email || '',
           user: req.user.id,
@@ -1263,10 +1281,10 @@ export async function submitAssessment(req, res, next) {
           submission: finalSubmission?._id || null,
           certificateType: configuredCertificateType,
           issueDate: new Date(),
-          gradeOrScore: configuredCertificateType === 'ACHIEVEMENT' ? `${finalSubmission?.percentage ?? 0}%` : '',
-          eventData: { assessmentName: assessment.title || assessment.courseName || 'Assessment', eventDate: finalSubmission?.submittedAt ? new Date(finalSubmission.submittedAt).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10), score: configuredCertificateType === 'ACHIEVEMENT' ? `${finalSubmission?.percentage ?? 0}%` : '', grade: configuredCertificateType === 'ACHIEVEMENT' ? (finalSubmission?.grade || '') : '', achievement: configuredCertificateType === 'ACHIEVEMENT' ? 'Assessment achievement' : '' },
+          gradeOrScore: ['ACHIEVEMENT', 'MERIT'].includes(configuredCertificateType) ? `${finalSubmission?.percentage ?? 0}%` : '',
+          eventData: { assessmentName: assessment.title || assessment.courseName || 'Assessment', eventDate: finalSubmission?.submittedAt ? new Date(finalSubmission.submittedAt).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10), score: ['ACHIEVEMENT', 'MERIT'].includes(configuredCertificateType) ? `${finalSubmission?.percentage ?? 0}%` : '', grade: ['ACHIEVEMENT', 'MERIT'].includes(configuredCertificateType) ? (finalSubmission?.grade || '') : '', achievement: ['ACHIEVEMENT', 'MERIT'].includes(configuredCertificateType) ? 'Assessment achievement' : '' },
           verificationUrl: `${(process.env.ALLOWED_ORIGINS || 'http://localhost:3000').split(',')[0].trim()}/Home/VerifyCertificate?id=${encodeURIComponent(certId)}`,
-          issuedContentSnapshot: { certificateId: certId, studentName: req.user.name || 'Student', courseTitle: '', certificateType: configuredCertificateType, eventData: { assessmentName: assessment.title || assessment.courseName || 'Assessment', eventDate: finalSubmission?.submittedAt ? new Date(finalSubmission.submittedAt).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10), score: configuredCertificateType === 'ACHIEVEMENT' ? `${finalSubmission?.percentage ?? 0}%` : '', grade: configuredCertificateType === 'ACHIEVEMENT' ? (finalSubmission?.grade || '') : '', achievement: configuredCertificateType === 'ACHIEVEMENT' ? 'Assessment achievement' : '' }, gradeOrScore: configuredCertificateType === 'ACHIEVEMENT' ? `${finalSubmission?.percentage ?? 0}%` : '', verificationUrl: `${(process.env.ALLOWED_ORIGINS || 'http://localhost:3000').split(',')[0].trim()}/Home/VerifyCertificate?id=${encodeURIComponent(certId)}` },
+          issuedContentSnapshot: { certificateId: certId, studentName: req.user.name || 'Student', courseTitle: '', certificateType: configuredCertificateType, eventData: { assessmentName: assessment.title || assessment.courseName || 'Assessment', eventDate: finalSubmission?.submittedAt ? new Date(finalSubmission.submittedAt).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10), score: ['ACHIEVEMENT', 'MERIT'].includes(configuredCertificateType) ? `${finalSubmission?.percentage ?? 0}%` : '', grade: ['ACHIEVEMENT', 'MERIT'].includes(configuredCertificateType) ? (finalSubmission?.grade || '') : '', achievement: ['ACHIEVEMENT', 'MERIT'].includes(configuredCertificateType) ? 'Assessment achievement' : '' }, gradeOrScore: ['ACHIEVEMENT', 'MERIT'].includes(configuredCertificateType) ? `${finalSubmission?.percentage ?? 0}%` : '', verificationUrl: `${(process.env.ALLOWED_ORIGINS || 'http://localhost:3000').split(',')[0].trim()}/Home/VerifyCertificate?id=${encodeURIComponent(certId)}` },
           templateConfig: {
             template: assessment.certificateConfig.template,
             title: assessment.certificateConfig.title,
@@ -1275,6 +1293,9 @@ export async function submitAssessment(req, res, next) {
             authorizedSignatory: assessment.certificateConfig.authorizedSignatory,
           },
         });
+        } catch (err) {
+          if (err?.code !== 11000) throw err;
+        }
       }
     }
 

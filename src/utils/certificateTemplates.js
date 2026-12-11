@@ -35,7 +35,7 @@ export const DEFAULT_CERTIFICATE_TEMPLATES = {
   TRAINING_COMPLETION: {
     heading: 'CERTIFICATE OF COMPLETION', subtitle: '', organizationName: academy,
     introductoryStatement: 'This certificate is proudly presented to',
-    mainWording: 'for successfully completing the training program in {{courseName}} with a duration of {{trainingDuration}}, conducted by {{organizationName}} from {{startDate}} to {{endDate}}.',
+    mainWording: 'for successfully completing the {{courseName}} training program conducted by {{organizationName}}. The training program was completed over a duration of {{trainingDuration}}, from {{startDate}} to {{endDate}}.',
     closingMessage: 'We appreciate your dedication and wish you success in your future endeavors.',
     footerText: '', signatureDesignation: 'Authorized Signatory', websiteText: 'www.barrownzlearning.com',
     optionalFieldLabels: {}, optionalTextBlocks: [],
@@ -116,6 +116,11 @@ export function normalizeCertificateType(value) {
   return CERTIFICATE_TYPES.includes(type) ? type : 'TRAINING_COMPLETION';
 }
 
+export function isSupportedCertificateType(value) {
+  const type = String(value || '').trim().toUpperCase();
+  return CERTIFICATE_TYPES.includes(type);
+}
+
 export function getCertificateTemplate(settings, certificateType) {
   const type = normalizeCertificateType(certificateType);
   return settings?.templateConfigs?.[type]
@@ -130,7 +135,11 @@ export function getCertificateTemplateVersion(settings, certificateType) {
 }
 
 export function validateCertificateTemplate(templateConfig, certificateType) {
-  const type = normalizeCertificateType(certificateType);
+  const rawType = String(certificateType || '').trim().toUpperCase();
+  if (!isSupportedCertificateType(rawType)) {
+    return [`Unknown certificate type: ${rawType || '(missing)'}.`];
+  }
+  const type = normalizeCertificateType(rawType);
   const allowed = new Set(CERTIFICATE_TYPE_PLACEHOLDERS[type] || COMMON_PLACEHOLDERS);
   const errors = [];
   const visit = (value, path = 'templateConfig') => {

@@ -59,7 +59,7 @@ router.post(
 router.get('/', authorizeRoles('ADMIN', 'SUPER_ADMIN', 'HR', 'STUDENT'), listCertificates);
 router.post(
   '/',
-  authorizeRoles('ADMIN', 'SUPER_ADMIN'),
+  authorizeRoles('ADMIN', 'SUPER_ADMIN', 'HR'),
   validateBody(issueCertificateSchema),
   issueCertificate
 );

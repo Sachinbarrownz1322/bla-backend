@@ -5,6 +5,7 @@ import {
   DEFAULT_CERTIFICATE_TEMPLATES,
   isTrainingCertificateType,
   resolveCertificateTemplate,
+  validateCertificateTemplate,
 } from '../src/utils/certificateTemplates.js';
 import { validateTrainingDuration } from '../src/utils/trainingDuration.js';
 import { createAssessmentSchema } from '../src/validators/assessmentValidators.js';
@@ -52,4 +53,21 @@ test('createAssessmentSchema preserves valid certificateConfig', () => {
   });
   assert.equal(parsed.certificateConfig.enabled, true);
   assert.equal(parsed.certificateConfig.certificateType, 'ASSESSMENT_PARTICIPATION');
+});
+
+test('createAssessmentSchema rejects invalid legacy certificate types', () => {
+  assert.throws(() => createAssessmentSchema.parse({
+    title: 'React Final',
+    code: 'REACT02',
+    certificateConfig: {
+      enabled: true,
+      certificateType: 'PARTICIPATION',
+    },
+  }));
+});
+
+test('template validation rejects unknown certificate types with a field-level error', () => {
+  assert.deepEqual(validateCertificateTemplate({}, 'NOT_A_CERTIFICATE_TYPE'), [
+    'Unknown certificate type: NOT_A_CERTIFICATE_TYPE.',
+  ]);
 });

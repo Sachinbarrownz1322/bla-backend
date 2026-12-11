@@ -111,7 +111,12 @@ const AssessmentSchema = new mongoose.Schema(
     certificateConfig: {
       enabled: { type: Boolean, default: false },
       template: { type: String, default: 'BLA_PARTICIPATION_DEFAULT', trim: true },
-      certificateType: { type: String, default: 'ASSESSMENT_PARTICIPATION', trim: true },
+      certificateType: {
+        type: String,
+        enum: ['ASSESSMENT_PARTICIPATION', 'ACHIEVEMENT', 'MERIT'],
+        default: 'ASSESSMENT_PARTICIPATION',
+        trim: true,
+      },
       title: { type: String, default: 'Certificate of Participation', trim: true },
       statement: {
         type: String,

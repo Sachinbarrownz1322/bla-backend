@@ -40,6 +40,12 @@ export function addCertificateIssueRefinements(value, context) {
   if ((type === 'ACHIEVEMENT' || type === 'MERIT') && ![value.gradeOrScore, event.achievement, event.score, event.grade, event.rank].some((item) => String(item || '').trim())) {
     context.addIssue({ code: 'custom', path: ['eventData', 'achievement'], message: 'Enter a recorded score, grade, rank, or achievement.' });
   }
+  if (type === 'ACHIEVEMENT' || type === 'MERIT') {
+    const scoreOrGrade = [value.gradeOrScore, event.score, event.grade].find((item) => String(item || '').trim());
+    if (scoreOrGrade && String(scoreOrGrade).trim().length > 60) {
+      context.addIssue({ code: 'custom', path: ['gradeOrScore'], message: 'Score or grade is too long.' });
+    }
+  }
   if (type === 'WORKSHOP_PARTICIPATION' || type === 'WORKSHOP') {
     if (!(event.workshopName || event.eventName)?.trim()) context.addIssue({ code: 'custom', path: ['eventData', 'workshopName'], message: 'Workshop name is required.' });
     if (!event.eventDate) context.addIssue({ code: 'custom', path: ['eventData', 'eventDate'], message: 'Workshop event date is required.' });

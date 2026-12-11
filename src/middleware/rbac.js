@@ -8,7 +8,7 @@ export function authorizeRoles(...allowedRoles) {
       });
     }
 
-    if (!normalized.includes(req.user.roleName)) {
+    if (!normalized.includes(String(req.user.roleName || '').toUpperCase())) {
       return res.status(403).json({
         success: false,
         message: 'Access denied: insufficient role privileges',
