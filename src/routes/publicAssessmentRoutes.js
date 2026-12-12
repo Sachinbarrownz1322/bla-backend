@@ -45,6 +45,7 @@ router.get('/:code', async (req, res, next) => {
         description: assessment.description || '',
         durationMinutes: assessment.durationMinutes || 30,
         totalMarks: assessment.totalMarks || safeQuestions.reduce((s, q) => s + q.marks, 0),
+        certificateTheme: assessment.certificateTheme || 'original-bla-blue-gold',
         questions: safeQuestions,
       },
     });
@@ -63,7 +64,7 @@ router.post('/:code/submit', async (req, res, next) => {
       return res.status(403).json({ success: false, message: 'This assessment is currently disabled.' });
     }
 
-    const { name, phone, email, college = '', course = '', answers = {} } = req.body || {};
+    const { name, phone, email, college = '', currentYear = '', course = '', answers = {}, proctorFlags = [], restartCount = 0 } = req.body || {};
     if (!name || !phone || !email) {
       return res.status(400).json({ success: false, message: 'Name, phone, and email are required.' });
     }
@@ -126,12 +127,15 @@ router.post('/:code/submit', async (req, res, next) => {
       phone: String(phone).trim(),
       email: String(email).trim().toLowerCase(),
       college: String(college).trim(),
+      currentYear: String(currentYear).trim(),
       course: String(course).trim(),
       answers,
       score,
       totalMarks,
       percentage,
       passed,
+      proctorFlags: Array.isArray(proctorFlags) ? proctorFlags : [],
+      restartCount: Number(restartCount || 0),
     });
 
     const allAttempts = await PublicAssessmentAttempt.find({ assessment: assessment._id })

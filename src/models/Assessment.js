@@ -57,6 +57,10 @@ const AssessmentSchema = new mongoose.Schema(
       min: [0, "Passing percentage cannot be less than 0"],
       max: [100, "Passing percentage cannot exceed 100"],
     },
+    certificateTheme: {
+      type: String,
+      default: "original-bla-blue-gold",
+    },
     negativeMarking: {
       isAllowed: { type: Boolean, default: false },
       penalty: {

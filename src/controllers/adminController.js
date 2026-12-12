@@ -287,7 +287,49 @@ export async function verifyStaffOtp(req, res, next) {
 
 export async function createStaffUser(req, res, next) {
   try {
-    const { name, email, phone, password, roleName, employeeId, department } = req.body;
+    const {
+      name,
+      email,
+      phone,
+      password,
+      roleName,
+      employeeId,
+      department,
+      paymentMode,
+      feeType,
+      paymentAmount,
+      transactionId,
+      paymentScreenshot,
+      fatherName,
+      college,
+      passingYear,
+      qualification,
+      program,
+      trainingMode,
+    } = req.body;
+
+    if (roleName === 'STUDENT') {
+      const amt = Number(paymentAmount || 0);
+      if (!paymentMode || !Number.isFinite(amt) || amt <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'Payment mode and a valid payment amount (> 0) are required for adding a student.',
+        });
+      }
+      if (!String(transactionId || '').trim() && !String(paymentScreenshot || '').trim()) {
+        return res.status(400).json({
+          success: false,
+          message: 'Please provide either a Transaction ID or upload a Payment Screenshot.',
+        });
+      }
+    }
+
+    if (req.user.roleName === 'HR' && roleName !== 'STUDENT') {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied: HR team can only enroll STUDENT accounts.',
+      });
+    }
 
     // Only SUPER_ADMIN can create ADMIN accounts; both SUPER_ADMIN and ADMIN can create TRAINER
     if (roleName === 'ADMIN') {
@@ -311,17 +353,20 @@ export async function createStaffUser(req, res, next) {
       return res.status(409).json({ success: false, message: 'Email or phone already registered' });
     }
 
-    const otpRecord = await VerificationOTP.findOne({
-      channel: 'EMAIL',
-      target: email,
-      verified: true,
-      consumed: false,
-    });
-    if (!otpRecord) {
-      return res.status(400).json({
-        success: false,
-        message: 'Email OTP verification is required before creating this account.',
+    let otpRecord = null;
+    if (roleName !== 'STUDENT') {
+      otpRecord = await VerificationOTP.findOne({
+        channel: 'EMAIL',
+        target: email,
+        verified: true,
+        consumed: false,
       });
+      if (!otpRecord) {
+        return res.status(400).json({
+          success: false,
+          message: 'Email OTP verification is required before creating this account.',
+        });
+      }
     }
 
     let roleDoc = await Role.findOne({ name: roleName, isActive: true });
@@ -344,26 +389,58 @@ export async function createStaffUser(req, res, next) {
       return res.status(400).json({ success: false, message: `Role ${roleName} not found` });
     }
 
-    const consumed = await VerificationOTP.findOneAndUpdate(
-      { _id: otpRecord._id, verified: true, consumed: false },
-      { $set: { consumed: true, consumedAt: new Date() } },
-      { returnDocument: 'after' }
-    );
-    if (!consumed) {
-      return res.status(409).json({ success: false, message: 'Email verification already used. Please verify again.' });
+    if (otpRecord) {
+      const consumed = await VerificationOTP.findOneAndUpdate(
+        { _id: otpRecord._id, verified: true, consumed: false },
+        { $set: { consumed: true, consumedAt: new Date() } },
+        { returnDocument: 'after' }
+      );
+      if (!consumed) {
+        return res.status(409).json({ success: false, message: 'Email verification already used. Please verify again.' });
+      }
     }
+
+    const finalPassword = roleName === 'STUDENT' && !String(password || '').trim() ? String(phone || '').trim() : password;
+    const otrNumber = roleName === 'STUDENT' ? `BLA2026${String(Math.floor(10000 + Math.random() * 90000))}` : '';
+    const receiptNo = roleName === 'STUDENT' ? `BLA${String(Math.floor(100000 + Math.random() * 900000))}` : '';
+    const resolvedFeeType = String(feeType || 'REGISTRATION').toUpperCase();
+    const resolvedPaymentStatus = resolvedFeeType === 'FULL_COURSE' ? 'FULL_PAID' : 'PAID';
 
     const user = await User.create({
       name,
       email,
       phone,
-      passwordHash: await hashPassword(password),
+      passwordHash: await hashPassword(finalPassword),
       role: roleDoc._id,
       roleName,
       employeeId: employeeId || '',
       department: department || '',
       isActive: true,
       isEmailVerified: true,
+      ...(roleName === 'STUDENT'
+        ? {
+            manualPayment: {
+              paymentMode: String(paymentMode || 'UPI').toUpperCase(),
+              feeType: resolvedFeeType,
+              paymentStatus: resolvedPaymentStatus,
+              amount: Number(paymentAmount || 0),
+              transactionId: String(transactionId || '').trim(),
+              screenshotUrl: String(paymentScreenshot || '').trim(),
+              receiptNo,
+              recordedBy: req.user.id,
+              recordedAt: new Date(),
+            },
+            studentDetails: {
+              otrNumber,
+              fatherName: String(fatherName || '').trim(),
+              college: String(college || '').trim(),
+              passingYear: String(passingYear || '').trim(),
+              qualification: String(qualification || '').trim(),
+              program: String(program || '').trim(),
+              trainingMode: String(trainingMode || 'CLASSROOM').trim(),
+            },
+          }
+        : {}),
     });
 
     if (roleName !== 'ADMIN') {

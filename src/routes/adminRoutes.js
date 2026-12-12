@@ -30,6 +30,8 @@ import { getEmailHealthStatus } from '../utils/messaging.js';
 
 const router = Router();
 
+router.post('/students/enroll', authenticate, authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR'), createStaffUser);
+
 router.use(authenticate, authorizeRoles('SUPER_ADMIN', 'ADMIN'));
 
 router.get('/dashboard/stats', getAdminDashboardStats);

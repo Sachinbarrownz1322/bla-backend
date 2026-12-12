@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { Certificate } from '../models/Certificate.js';
 import { VerificationOTP } from '../models/VerificationOTP.js';
 import { TestSubmission } from '../models/TestSubmission.js';
+import { PublicAssessmentAttempt } from '../models/PublicAssessmentAttempt.js';
 import { Assessment } from '../models/Assessment.js';
 import { Batch } from '../models/Batch.js';
 import { Course } from '../models/Course.js';
@@ -154,21 +155,57 @@ export async function listResults(req, res, next) {
       }
     }
 
-    const results = await TestSubmission.find(filter)
-      .populate('student', 'name email')
-      .populate('otrProfile', 'otrNumber fullName')
-      .populate({
-        path: 'assessment',
-        select: 'title code totalMarks passingPercentage course batch',
-        populate: [
-          { path: 'course', select: 'title code' },
-          { path: 'batch', select: 'name code' },
-        ],
-      })
-      .sort({ submittedAt: -1, createdAt: -1 })
-      .lean();
+    const [results, publicAttempts] = await Promise.all([
+      TestSubmission.find(filter)
+        .populate('student', 'name email phone')
+        .populate('otrProfile', 'otrNumber fullName')
+        .populate({
+          path: 'assessment',
+          select: 'title code totalMarks passingPercentage course batch',
+          populate: [
+            { path: 'course', select: 'title code' },
+            { path: 'batch', select: 'name code' },
+          ],
+        })
+        .sort({ submittedAt: -1, createdAt: -1 })
+        .lean(),
+      PublicAssessmentAttempt.find({})
+        .populate({
+          path: 'assessment',
+          select: 'title code totalMarks passingPercentage course batch',
+          populate: [
+            { path: 'course', select: 'title code' },
+            { path: 'batch', select: 'name code' },
+          ],
+        })
+        .sort({ createdAt: -1 })
+        .lean(),
+    ]);
 
-    return res.status(200).json({ success: true, results });
+    const mappedPublic = publicAttempts.map((a) => ({
+      _id: a._id,
+      student: { name: a.name, email: a.email, phone: a.phone },
+      otrProfile: { otrNumber: a.college || a.course || 'PUBLIC', fullName: a.name },
+      college: a.college || '',
+      currentYear: a.currentYear || '',
+      course: a.course || '',
+      assessment: a.assessment,
+      scoreObtained: a.score,
+      percentage: a.percentage,
+      isPassed: Boolean(a.passed),
+      passed: Boolean(a.passed),
+      proctorFlags: Array.isArray(a.proctorFlags) ? a.proctorFlags : [],
+      restartCount: Number(a.restartCount || 0),
+      submittedAt: a.createdAt,
+      createdAt: a.createdAt,
+      isPublicAttempt: true,
+    }));
+
+    const combinedResults = [...results, ...mappedPublic].sort(
+      (a, b) => new Date(b.submittedAt || b.createdAt) - new Date(a.submittedAt || a.createdAt)
+    );
+
+    return res.status(200).json({ success: true, results: combinedResults });
   } catch (err) {
     if (err?.code === 11000) {
       return res.status(409).json({
