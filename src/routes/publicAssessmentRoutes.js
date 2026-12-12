@@ -152,7 +152,7 @@ router.post('/admin/:assessmentId/generate-ai', authenticate, authorizeRoles('AD
     if (geminiKey) {
       try {
         const gRes = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -231,18 +231,35 @@ router.post('/admin/:assessmentId/generate-ai', authenticate, authorizeRoles('AD
       }
     }
 
-    const formatted = generated.map((q, idx) => ({
-      assessment: assessment._id,
-      questionText: String(q.questionText || '').trim(),
-      options: Array.isArray(q.options) ? q.options.slice(0, 4).map(String) : ['A', 'B', 'C', 'D'],
-      correctOption: Number.isInteger(q.correctOption) ? q.correctOption : 0,
-      marks: Number(q.marks || 1),
-      order: idx + 1,
-    }));
+    const optionKeys = ['A', 'B', 'C', 'D'];
+    const existingCount = await Question.countDocuments({ assessment: assessment._id });
+    const formatted = generated.map((q, idx) => {
+      const rawOptions = Array.isArray(q.options) && q.options.length >= 2
+        ? q.options.slice(0, 4)
+        : ['Option A', 'Option B', 'Option C', 'Option D'];
+      const options = rawOptions.map((opt, optIdx) => ({
+        optionKey: optionKeys[optIdx],
+        optionText: String(opt?.optionText ?? opt ?? '').trim() || `Option ${optionKeys[optIdx]}`,
+      }));
+      let correctOption = 'A';
+      if (typeof q.correctOption === 'string' && optionKeys.includes(q.correctOption.toUpperCase())) {
+        correctOption = q.correctOption.toUpperCase();
+      } else if (Number.isInteger(q.correctOption) && q.correctOption >= 0 && q.correctOption < options.length) {
+        correctOption = optionKeys[q.correctOption];
+      }
+      return {
+        assessment: assessment._id,
+        questionText: String(q.questionText || '').trim(),
+        options,
+        correctOption,
+        marks: Number(q.marks || 1),
+        order: existingCount + idx + 1,
+      };
+    });
 
     await Question.insertMany(formatted);
-    const allCount = await Question.countDocuments({ assessment: assessment._id });
-    assessment.totalMarks = allCount;
+    const allQuestions = await Question.find({ assessment: assessment._id }).select('marks').lean();
+    assessment.totalMarks = allQuestions.reduce((sum, q) => sum + Number(q.marks || 0), 0);
     await assessment.save();
 
     return res.status(200).json({
