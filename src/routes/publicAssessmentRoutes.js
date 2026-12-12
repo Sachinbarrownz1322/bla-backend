@@ -72,16 +72,48 @@ router.post('/:code/submit', async (req, res, next) => {
       .select('+correctOption')
       .sort({ order: 1, createdAt: 1 })
       .lean();
+    const optionKeys = ['A', 'B', 'C', 'D'];
     let score = 0;
     let totalMarks = 0;
-    questions.forEach((q, idx) => {
+    let correctCount = 0;
+    let wrongCount = 0;
+    let unansweredCount = 0;
+
+    const review = questions.map((q, idx) => {
       const marks = Number(q.marks || 1);
       totalMarks += marks;
-      const given = answers[idx] ?? answers[String(q._id)];
-      const correct = q.correctOption ?? q.correctAnswer ?? q.answer;
-      if (given !== undefined && correct !== undefined && String(given) === String(correct)) {
-        score += marks;
+      const rawGiven = answers[idx] ?? answers[String(q._id)];
+      let selectedOption = null;
+      if (rawGiven !== undefined && rawGiven !== null && rawGiven !== '') {
+        const num = Number(rawGiven);
+        if (Number.isInteger(num) && num >= 0 && num < optionKeys.length) {
+          selectedOption = optionKeys[num];
+        } else {
+          selectedOption = String(rawGiven).trim().toUpperCase();
+        }
       }
+      const correctOption = String(q.correctOption ?? q.correctAnswer ?? q.answer ?? 'A').trim().toUpperCase();
+      const isCorrect = selectedOption !== null && selectedOption === correctOption;
+      if (selectedOption === null) {
+        unansweredCount += 1;
+      } else if (isCorrect) {
+        correctCount += 1;
+        score += marks;
+      } else {
+        wrongCount += 1;
+      }
+      return {
+        questionText: q.questionText,
+        options: (q.options || []).map((opt, oIdx) => ({
+          optionKey: opt?.optionKey || optionKeys[oIdx],
+          optionText: typeof opt === 'string' ? opt : opt?.optionText || opt?.text || opt?.label || '',
+        })),
+        selectedOption,
+        correctOption,
+        isCorrect,
+        marks,
+        earnedMarks: isCorrect ? marks : 0,
+      };
     });
 
     const percentage = totalMarks > 0 ? Math.round((score / totalMarks) * 100) : 0;
@@ -118,6 +150,10 @@ router.post('/:code/submit', async (req, res, next) => {
         passed,
         rank: rank || 1,
         totalParticipants: allAttempts.length,
+        correctCount,
+        wrongCount,
+        unansweredCount,
+        review,
       },
     });
   } catch (err) {
