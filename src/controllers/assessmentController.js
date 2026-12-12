@@ -4,6 +4,7 @@ import { Assessment } from '../models/Assessment.js';
 import { Question } from '../models/Question.js';
 import { Certificate } from '../models/Certificate.js';
 import { TestSubmission } from '../models/TestSubmission.js';
+import { PublicAssessmentAttempt } from '../models/PublicAssessmentAttempt.js';
 import { Batch } from '../models/Batch.js';
 import { Course } from '../models/Course.js';
 import { OTRProfile } from '../models/OTRProfile.js';
@@ -1383,11 +1384,34 @@ export async function getAssessmentSubmissions(req, res, next) {
       return res.status(403).json({ success: false, message: 'Access denied' });
     }
 
-    const submissions = await TestSubmission.find({ assessment: assessment._id })
-      .populate('student', 'name email phone')
-      .populate('otrProfile', 'otrNumber fullName')
-      .sort({ submittedAt: -1, createdAt: -1 })
-      .lean();
+    const [submissions, publicAttempts] = await Promise.all([
+      TestSubmission.find({ assessment: assessment._id })
+        .populate('student', 'name email phone')
+        .populate('otrProfile', 'otrNumber fullName')
+        .sort({ submittedAt: -1, createdAt: -1 })
+        .lean(),
+      PublicAssessmentAttempt.find({ assessment: assessment._id })
+        .sort({ createdAt: -1 })
+        .lean(),
+    ]);
+
+    const mappedPublic = publicAttempts.map((a) => ({
+      _id: a._id,
+      student: { name: a.name, email: a.email, phone: a.phone },
+      otrProfile: { otrNumber: a.college || a.course || 'PUBLIC', fullName: a.name },
+      status: 'SUBMITTED',
+      scoreObtained: a.score,
+      percentage: a.percentage,
+      passed: a.passed,
+      proctorFlags: [],
+      submittedAt: a.createdAt,
+      createdAt: a.createdAt,
+      isPublicAttempt: true,
+    }));
+
+    const combinedSubmissions = [...submissions, ...mappedPublic].sort(
+      (a, b) => new Date(b.submittedAt || b.createdAt) - new Date(a.submittedAt || a.createdAt)
+    );
 
     return res.status(200).json({
       success: true,
@@ -1398,7 +1422,7 @@ export async function getAssessmentSubmissions(req, res, next) {
         totalMarks: assessment.totalMarks,
         passingPercentage: assessment.passingPercentage,
       },
-      submissions,
+      submissions: combinedSubmissions,
     });
   } catch (err) {
     return next(err);
