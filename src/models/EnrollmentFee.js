@@ -105,6 +105,32 @@ const EnrollmentFeeSchema = new mongoose.Schema(
       required: true,
       immutable: true,
     },
+    admissionStatus: {
+      type: String,
+      enum: ['ADMISSION_PENDING', 'COURSE_ASSIGNED', 'WAITING_FOR_BATCH', 'ENROLLED', 'CANCELLED'],
+      default: 'ENROLLED',
+    },
+    admissionRemarks: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    assignedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    batchHistory: {
+      type: [
+        {
+          batch: { type: mongoose.Schema.Types.ObjectId, ref: 'Batch' },
+          assignedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+          assignedAt: { type: Date, default: Date.now },
+          remarks: { type: String, default: '' },
+        },
+      ],
+      default: [],
+    },
   },
   {
     timestamps: true,

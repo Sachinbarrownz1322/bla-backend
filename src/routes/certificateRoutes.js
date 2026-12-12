@@ -33,10 +33,10 @@ const router = Router();
 
 router.use(authenticate);
 
-router.get('/admin-settings', authorizeRoles('ADMIN', 'SUPER_ADMIN'), getCertificateAdminSettings);
+router.get('/admin-settings', authorizeRoles('ADMIN', 'SUPER_ADMIN', 'HR'), getCertificateAdminSettings);
 router.patch('/manual-mode', authorizeRoles('ADMIN', 'SUPER_ADMIN'), validateBody(updateCertificateSettingsSchema), updateManualMode);
 router.put('/template', authorizeRoles('ADMIN', 'SUPER_ADMIN'), validateBody(updateCertificateTemplateSchema), updateCertificateTemplate);
-router.post('/manual-student', authorizeRoles('ADMIN', 'SUPER_ADMIN'), validateBody(issueManualStudentCertificateSchema), issueManualStudentCertificate);
+router.post('/manual-student', authorizeRoles('ADMIN', 'SUPER_ADMIN', 'HR'), validateBody(issueManualStudentCertificateSchema), issueManualStudentCertificate);
 
 // Results (role-scoped in controller: Admin, Trainer, Student)
 router.get('/results', listResults);

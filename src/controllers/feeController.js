@@ -1938,3 +1938,246 @@ export async function sendInstallmentReminder(req, res, next) {
     return next(err);
   }
 }
+
+
+export async function listOtrStudentsForAdmission(req, res, next) {
+  try {
+    const search = String(req.query.search || '').trim().toLowerCase();
+    const profiles = await OTRProfile.find({})
+      .populate('user', 'name email phone isActive')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const enrollments = await EnrollmentFee.find({ status: { $ne: 'CANCELLED' } })
+      .populate('course', 'title code')
+      .populate('batch', 'name code')
+      .lean();
+
+    const enrollmentByStudent = new Map();
+    for (const enr of enrollments) {
+      const key = String(enr.student);
+      if (!enrollmentByStudent.has(key)) enrollmentByStudent.set(key, []);
+      enrollmentByStudent.get(key).push(enr);
+    }
+
+    const mapped = profiles
+      .filter((p) => {
+        if (!search) return true;
+        const hay = [p.fullName, p.user?.name, p.otrNumber, p.email, p.user?.email, p.phone, p.user?.phone, p.collegeName]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        return hay.includes(search);
+      })
+      .map((p) => {
+        const studentId = String(p.user?._id || p.user || '');
+        const studentEnrollments = enrollmentByStudent.get(studentId) || [];
+        return {
+          _id: p._id,
+          studentId,
+          otrNumber: p.otrNumber,
+          name: p.fullName || p.user?.name || 'Student',
+          email: p.email || p.user?.email || '',
+          phone: p.phone || p.user?.phone || '',
+          collegeName: p.collegeName || '',
+          courseStream: p.courseStream || '',
+          verificationStatus: p.verificationStatus || 'SUBMITTED',
+          registrationFeeAmount: Number(p.registrationFeeAmount || 500),
+          registrationFeeStatus: p.registrationFeeStatus || 'PENDING',
+          createdAt: p.createdAt,
+          enrollments: studentEnrollments,
+          admissionStatus:
+            studentEnrollments.length === 0
+              ? 'ADMISSION_PENDING'
+              : studentEnrollments[0].admissionStatus || (studentEnrollments[0].batch ? 'ENROLLED' : 'WAITING_FOR_BATCH'),
+        };
+      });
+
+    return res.status(200).json({ success: true, students: mapped });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function createAdmissionEnrollment(req, res, next) {
+  try {
+    const {
+      studentId,
+      otrProfileId = null,
+      courseId,
+      batchId = null,
+      manualCourseFee,
+      admissionRemarks = '',
+      initialPayment = null,
+    } = req.body || {};
+
+    if (!studentId || !courseId) {
+      return res.status(400).json({ success: false, message: 'studentId and courseId are required.' });
+    }
+
+    const feeNum = Number(manualCourseFee);
+    if (!Number.isFinite(feeNum) || feeNum <= 0) {
+      return res.status(400).json({ success: false, message: 'Manual course fee must be greater than zero.' });
+    }
+
+    const existingActive = await EnrollmentFee.findOne({
+      student: studentId,
+      course: courseId,
+      status: 'ACTIVE',
+    }).lean();
+    if (existingActive) {
+      return res.status(409).json({
+        success: false,
+        message: 'Student already has an active enrollment for this course.',
+      });
+    }
+
+    const enrollmentCode = `ENR-${new Date().getFullYear()}-${String(Math.floor(10000 + Math.random() * 90000))}`;
+    const hasBatch = Boolean(batchId);
+    const admissionStatus = hasBatch ? 'ENROLLED' : 'WAITING_FOR_BATCH';
+
+    const enrollmentFee = await EnrollmentFee.create({
+      enrollmentCode,
+      student: studentId,
+      otrProfile: otrProfileId || null,
+      course: courseId,
+      batch: hasBatch ? batchId : null,
+      baseCourseFee: feeNum,
+      promoDiscountPercent: 0,
+      promoDiscountAmount: 0,
+      netCourseFee: feeNum,
+      status: 'ACTIVE',
+      admissionStatus,
+      admissionRemarks: String(admissionRemarks || '').trim(),
+      assignedBy: req.user.id,
+      createdBy: req.user.id,
+      batchHistory: hasBatch
+        ? [{ batch: batchId, assignedBy: req.user.id, assignedAt: new Date(), remarks: 'Assigned during admission' }]
+        : [],
+    });
+
+    let ledgerEntry = null;
+    if (initialPayment && Number(initialPayment.amount) > 0) {
+      const mode = String(initialPayment.paymentMode || '').toUpperCase();
+      if (!['CASH', 'UPI', 'BANK_TRANSFER'].includes(mode)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Payment mode must be CASH, UPI, or BANK_TRANSFER.',
+        });
+      }
+      const payAmt = Number(initialPayment.amount);
+      if (payAmt > feeNum) {
+        return res.status(400).json({
+          success: false,
+          message: 'Initial payment cannot exceed the course fee.',
+        });
+      }
+      ledgerEntry = await FeeLedger.create({
+        enrollmentFee: enrollmentFee._id,
+        student: studentId,
+        type: 'PAYMENT',
+        amount: payAmt,
+        paymentMode: mode,
+        transactionReference: String(initialPayment.transactionReference || '').trim(),
+        remarks: String(initialPayment.remarks || 'Initial admission payment').trim(),
+        status: 'VERIFIED',
+        collectedBy: req.user.id,
+        verifiedBy: req.user.id,
+        verifiedAt: new Date(),
+        receiptNumber: `BLA-REC-${String(Math.floor(100000 + Math.random() * 900000))}`,
+      });
+    }
+
+    return res.status(201).json({
+      success: true,
+      message: hasBatch ? 'Student enrolled in course & batch successfully.' : 'Course admission recorded (WAITING_FOR_BATCH).',
+      enrollmentFee,
+      ledgerEntry,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function assignBatchToAdmission(req, res, next) {
+  try {
+    const { batchId, remarks = '' } = req.body || {};
+    if (!batchId) {
+      return res.status(400).json({ success: false, message: 'batchId is required.' });
+    }
+    const enrollmentFee = await EnrollmentFee.findById(req.params.id);
+    if (!enrollmentFee) {
+      return res.status(404).json({ success: false, message: 'Enrollment not found.' });
+    }
+    enrollmentFee.batch = batchId;
+    enrollmentFee.admissionStatus = 'ENROLLED';
+    enrollmentFee.batchHistory.push({
+      batch: batchId,
+      assignedBy: req.user.id,
+      assignedAt: new Date(),
+      remarks: String(remarks || 'Batch assigned').trim(),
+    });
+    await enrollmentFee.save();
+    return res.status(200).json({
+      success: true,
+      message: 'Batch assigned successfully.',
+      enrollmentFee,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function getEnrollmentStatement(req, res, next) {
+  try {
+    const enrollmentFee = await EnrollmentFee.findById(req.params.id)
+      .populate('student', 'name email phone')
+      .populate('otrProfile', 'otrNumber registrationFeeAmount registrationFeeStatus')
+      .populate('course', 'title code')
+      .populate('batch', 'name code')
+      .lean();
+
+    if (!enrollmentFee) {
+      return res.status(404).json({ success: false, message: 'Enrollment not found.' });
+    }
+    if (req.user.roleName === 'STUDENT' && String(enrollmentFee.student?._id || enrollmentFee.student) !== String(req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    const [ledger, installments] = await Promise.all([
+      FeeLedger.find({ enrollmentFee: enrollmentFee._id }).sort({ createdAt: 1 }).lean(),
+      FeeInstallment.find({ enrollmentFee: enrollmentFee._id }).sort({ installmentNumber: 1 }).lean(),
+    ]);
+
+    const verifiedPayments = ledger
+      .filter((l) => l.type === 'PAYMENT' && l.status === 'VERIFIED')
+      .reduce((sum, l) => sum + Number(l.amount || 0), 0);
+    const approvedDiscounts = ledger
+      .filter((l) => l.type === 'DISCOUNT' && l.status === 'APPROVED')
+      .reduce((sum, l) => sum + Number(l.amount || 0), 0);
+    const finalCourseFee = Math.max(0, Number(enrollmentFee.netCourseFee || 0) - approvedDiscounts);
+    const outstandingBalance = Math.max(0, finalCourseFee - verifiedPayments);
+
+    return res.status(200).json({
+      success: true,
+      statement: {
+        enrollmentFee,
+        registrationFee: {
+          amount: Number(enrollmentFee.otrProfile?.registrationFeeAmount || 500),
+          status: enrollmentFee.otrProfile?.registrationFeeStatus || 'PENDING',
+        },
+        courseFeeSummary: {
+          baseCourseFee: Number(enrollmentFee.baseCourseFee || 0),
+          approvedDiscounts,
+          finalCourseFee,
+          totalVerifiedPayments: verifiedPayments,
+          outstandingBalance,
+        },
+        installments,
+        ledger,
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
