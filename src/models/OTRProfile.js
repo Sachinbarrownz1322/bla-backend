@@ -149,6 +149,28 @@ const OTRProfileSchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    registrationFeeAmount: {
+      type: Number,
+      default: 500,
+      min: 0,
+    },
+    registrationFeeStatus: {
+      type: String,
+      enum: ["PENDING", "PARTIAL", "PAID"],
+      default: "PENDING",
+    },
+    registrationFeeHistory: {
+      type: [
+        {
+          previousFee: { type: Number, required: true },
+          newFee: { type: Number, required: true },
+          reason: { type: String, required: true, trim: true },
+          changedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+          changedAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+    },
   },
   {
     timestamps: true,

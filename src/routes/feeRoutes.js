@@ -33,6 +33,7 @@ import {
   createOneTimeOffer,
   toggleOneTimeOffer,
   getEligibleOneTimeOffer,
+  updateOtrRegistrationFee,
 } from '../controllers/feeController.js';
 import { authenticate } from '../middleware/auth.js';
 import { authorizeRoles } from '../middleware/rbac.js';
@@ -66,6 +67,7 @@ router.post('/registration/razorpay/verify', authorizeRoles('STUDENT'), verifyRe
 router.get('/receipt/:ledgerId', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR', 'STUDENT'), getFeeReceipt);
 router.get('/me', authorizeRoles('STUDENT', 'ADMIN', 'SUPER_ADMIN'), getStudentFeeHistory);
 router.get('/otr-students', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR'), listOtrStudentsForAdmission);
+router.patch('/otr-students/:id/registration-fee', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR'), updateOtrRegistrationFee);
 router.post('/admissions', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR'), createAdmissionEnrollment);
 router.patch('/admissions/:id/assign-batch', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR'), assignBatchToAdmission);
 router.get('/enrollments/:id/statement', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR', 'STUDENT'), getEnrollmentStatement);

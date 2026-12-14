@@ -8,6 +8,7 @@ import { FeeInstallment } from '../models/FeeInstallment.js';
 import { User } from '../models/User.js';
 import { Course } from '../models/Course.js';
 import { OneTimeOffer } from '../models/OneTimeOffer.js';
+import { OTRProfile } from '../models/OTRProfile.js';
 import { logAudit } from '../utils/auditLogger.js';
 
 const DEFAULT_REGISTRATION_FEE = Number(process.env.ONE_TIME_REGISTRATION_FEE || 500);
@@ -2374,6 +2375,63 @@ export async function getEligibleOneTimeOffer(req, res, next) {
             expiryDate: bestOffer.expiryDate,
           }
         : null,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+
+export async function updateOtrRegistrationFee(req, res, next) {
+  try {
+    const { newFee, reason } = req.body || {};
+    const feeNum = Number(newFee);
+    if (!Number.isFinite(feeNum) || feeNum < 0) {
+      return res.status(400).json({ success: false, message: 'Registration fee must be a valid non-negative number.' });
+    }
+    if (!String(reason || '').trim()) {
+      return res.status(400).json({ success: false, message: 'A reason/remark is mandatory when changing the registration fee.' });
+    }
+
+    const otr = await OTRProfile.findById(req.params.id);
+    if (!otr) {
+      return res.status(404).json({ success: false, message: 'OTR profile not found.' });
+    }
+
+    const previousFee = Number(otr.registrationFeeAmount ?? DEFAULT_REGISTRATION_FEE);
+    if (otr.registrationFeeStatus === 'PAID' && feeNum < previousFee) {
+      return res.status(400).json({
+        success: false,
+        message: 'Registration fee is already PAID. Use authorized refund/adjustment to reduce it.',
+      });
+    }
+
+    otr.registrationFeeHistory = otr.registrationFeeHistory || [];
+    otr.registrationFeeHistory.push({
+      previousFee,
+      newFee: feeNum,
+      reason: String(reason).trim(),
+      changedBy: req.user.id,
+      changedAt: new Date(),
+    });
+    otr.registrationFeeAmount = feeNum;
+    await otr.save();
+
+    await logAudit({
+      req,
+      actor: req.user.id,
+      actorEmail: req.user.email,
+      role: req.user.roleName,
+      action: 'OTR_REGISTRATION_FEE_UPDATED',
+      targetCollection: 'otr_profiles',
+      targetId: otr._id,
+      metadata: { previousFee, newFee: feeNum, reason: String(reason).trim() },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `Registration fee updated from ₹${previousFee} to ₹${feeNum}.`,
+      otrProfile: otr,
     });
   } catch (err) {
     return next(err);
