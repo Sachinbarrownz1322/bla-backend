@@ -7,6 +7,7 @@ import { EnrollmentFee } from '../models/EnrollmentFee.js';
 import { FeeInstallment } from '../models/FeeInstallment.js';
 import { User } from '../models/User.js';
 import { Course } from '../models/Course.js';
+import { OneTimeOffer } from '../models/OneTimeOffer.js';
 import { logAudit } from '../utils/auditLogger.js';
 
 const DEFAULT_REGISTRATION_FEE = Number(process.env.ONE_TIME_REGISTRATION_FEE || 500);
@@ -1943,6 +1944,7 @@ export async function sendInstallmentReminder(req, res, next) {
 export async function listOtrStudentsForAdmission(req, res, next) {
   try {
     const search = String(req.query.search || '').trim().toLowerCase();
+    const statusFilter = String(req.query.status || 'ALL').trim().toUpperCase();
     const profiles = await OTRProfile.find({})
       .populate('user', 'name email phone isActive')
       .sort({ createdAt: -1 })
@@ -1991,6 +1993,13 @@ export async function listOtrStudentsForAdmission(req, res, next) {
               ? 'ADMISSION_PENDING'
               : studentEnrollments[0].admissionStatus || (studentEnrollments[0].batch ? 'ENROLLED' : 'WAITING_FOR_BATCH'),
         };
+      })
+      .filter((item) => {
+        if (statusFilter === 'PAID') return item.registrationFeeStatus === 'PAID';
+        if (statusFilter === 'PENDING') return item.registrationFeeStatus !== 'PAID';
+        if (statusFilter === 'CONVERTED') return item.enrollments.length > 0;
+        if (statusFilter === 'NOT_CONVERTED') return item.enrollments.length === 0;
+        return true;
       });
 
     return res.status(200).json({ success: true, students: mapped });
@@ -2007,6 +2016,8 @@ export async function createAdmissionEnrollment(req, res, next) {
       courseId,
       batchId = null,
       manualCourseFee,
+      configuredCourseFee = null,
+      feeModificationReason = '',
       admissionRemarks = '',
       initialPayment = null,
     } = req.body || {};
@@ -2018,6 +2029,15 @@ export async function createAdmissionEnrollment(req, res, next) {
     const feeNum = Number(manualCourseFee);
     if (!Number.isFinite(feeNum) || feeNum <= 0) {
       return res.status(400).json({ success: false, message: 'Manual course fee must be greater than zero.' });
+    }
+
+    if (configuredCourseFee !== null && Number(configuredCourseFee) > 0 && feeNum !== Number(configuredCourseFee)) {
+      if (!String(feeModificationReason || '').trim()) {
+        return res.status(400).json({
+          success: false,
+          message: 'A modification reason is required when changing the configured course fee.',
+        });
+      }
     }
 
     const existingActive = await EnrollmentFee.findOne({
@@ -2036,6 +2056,20 @@ export async function createAdmissionEnrollment(req, res, next) {
     const hasBatch = Boolean(batchId);
     const admissionStatus = hasBatch ? 'ENROLLED' : 'WAITING_FOR_BATCH';
 
+    const feeModificationHistory =
+      configuredCourseFee !== null && Number(configuredCourseFee) > 0 && feeNum !== Number(configuredCourseFee)
+        ? [
+            {
+              previousFee: Number(configuredCourseFee),
+              revisedFee: feeNum,
+              difference: feeNum - Number(configuredCourseFee),
+              reason: String(feeModificationReason).trim(),
+              modifiedBy: req.user.id,
+              modifiedAt: new Date(),
+            },
+          ]
+        : [];
+
     const enrollmentFee = await EnrollmentFee.create({
       enrollmentCode,
       student: studentId,
@@ -2051,6 +2085,7 @@ export async function createAdmissionEnrollment(req, res, next) {
       admissionRemarks: String(admissionRemarks || '').trim(),
       assignedBy: req.user.id,
       createdBy: req.user.id,
+      feeModificationHistory,
       batchHistory: hasBatch
         ? [{ batch: batchId, assignedBy: req.user.id, assignedAt: new Date(), remarks: 'Assigned during admission' }]
         : [],
@@ -2176,6 +2211,169 @@ export async function getEnrollmentStatement(req, res, next) {
         installments,
         ledger,
       },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+
+export async function listOneTimeOffers(req, res, next) {
+  try {
+    const isStudent = req.user.roleName === 'STUDENT';
+    const now = new Date();
+    const filter = isStudent
+      ? { isActive: true, startDate: { $lte: now }, expiryDate: { $gte: now } }
+      : {};
+    const offers = await OneTimeOffer.find(filter)
+      .populate('applicableCourses', 'title code')
+      .sort({ createdAt: -1 })
+      .lean();
+    return res.status(200).json({ success: true, offers });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function createOneTimeOffer(req, res, next) {
+  try {
+    const {
+      name,
+      description = '',
+      applicableCourses = [],
+      offerType = 'FLAT',
+      discountValue,
+      minPayableAmount = 0,
+      startDate,
+      expiryDate,
+      maxUsage = 0,
+      allowStackingWithDiscount = false,
+    } = req.body || {};
+
+    if (!name || !expiryDate || Number(discountValue) <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Offer name, positive discount value, and expiryDate are required.',
+      });
+    }
+    if (offerType === 'PERCENTAGE' && Number(discountValue) > 100) {
+      return res.status(400).json({ success: false, message: 'Percentage discount cannot exceed 100%.' });
+    }
+
+    const offer = await OneTimeOffer.create({
+      name: String(name).trim(),
+      description: String(description || '').trim(),
+      applicableCourses: Array.isArray(applicableCourses) ? applicableCourses : [],
+      offerType: offerType === 'PERCENTAGE' ? 'PERCENTAGE' : 'FLAT',
+      discountValue: Number(discountValue),
+      minPayableAmount: Number(minPayableAmount || 0),
+      startDate: startDate ? new Date(startDate) : new Date(),
+      expiryDate: new Date(expiryDate),
+      isActive: true,
+      maxUsage: Number(maxUsage || 0),
+      allowStackingWithDiscount: Boolean(allowStackingWithDiscount),
+      createdBy: req.user.id,
+    });
+
+    return res.status(201).json({ success: true, message: 'One-Time Payment Offer created.', offer });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function toggleOneTimeOffer(req, res, next) {
+  try {
+    const offer = await OneTimeOffer.findById(req.params.id);
+    if (!offer) {
+      return res.status(404).json({ success: false, message: 'Offer not found.' });
+    }
+    offer.isActive = !offer.isActive;
+    await offer.save();
+    return res.status(200).json({
+      success: true,
+      message: `Offer ${offer.isActive ? 'activated' : 'deactivated'}.`,
+      offer,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function getEligibleOneTimeOffer(req, res, next) {
+  try {
+    const enrollmentFee = await EnrollmentFee.findById(req.params.id).lean();
+    if (!enrollmentFee) {
+      return res.status(404).json({ success: false, message: 'Enrollment not found.' });
+    }
+    if (req.user.roleName === 'STUDENT' && String(enrollmentFee.student) !== String(req.user.id)) {
+      return res.status(403).json({ success: false, message: 'Access denied.' });
+    }
+
+    const ledger = await FeeLedger.find({ enrollmentFee: enrollmentFee._id }).lean();
+    const verifiedPayments = ledger
+      .filter((l) => l.type === 'PAYMENT' && l.status === 'VERIFIED')
+      .reduce((sum, l) => sum + Number(l.amount || 0), 0);
+    const approvedDiscounts = ledger
+      .filter((l) => l.type === 'DISCOUNT' && l.status === 'APPROVED')
+      .reduce((sum, l) => sum + Number(l.amount || 0), 0);
+
+    const regularPayable = Math.max(0, Number(enrollmentFee.netCourseFee || 0) - approvedDiscounts);
+    const outstanding = Math.max(0, regularPayable - verifiedPayments);
+
+    // No offer on already-paid or partially-paid enrollments
+    if (outstanding <= 0 || verifiedPayments > 0) {
+      return res.status(200).json({ success: true, eligibleOffer: null, regularPayable, outstanding });
+    }
+
+    const now = new Date();
+    const offers = await OneTimeOffer.find({
+      isActive: true,
+      startDate: { $lte: now },
+      expiryDate: { $gte: now },
+    }).lean();
+
+    let bestOffer = null;
+    let bestSavings = 0;
+
+    for (const offer of offers) {
+      if (offer.maxUsage > 0 && offer.usedCount >= offer.maxUsage) continue;
+      if (
+        Array.isArray(offer.applicableCourses) &&
+        offer.applicableCourses.length > 0 &&
+        !offer.applicableCourses.some((cid) => String(cid) === String(enrollmentFee.course))
+      ) {
+        continue;
+      }
+      if (!offer.allowStackingWithDiscount && approvedDiscounts > 0) continue;
+      if (regularPayable < Number(offer.minPayableAmount || 0)) continue;
+
+      const savings =
+        offer.offerType === 'PERCENTAGE'
+          ? Math.round((regularPayable * Number(offer.discountValue)) / 100)
+          : Math.min(regularPayable, Number(offer.discountValue));
+
+      if (savings > bestSavings) {
+        bestSavings = savings;
+        bestOffer = offer;
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      regularPayable,
+      outstanding,
+      eligibleOffer: bestOffer
+        ? {
+            _id: bestOffer._id,
+            name: bestOffer.name,
+            description: bestOffer.description,
+            offerType: bestOffer.offerType,
+            discountValue: bestOffer.discountValue,
+            savings: bestSavings,
+            finalOneTimePayable: Math.max(0, regularPayable - bestSavings),
+            expiryDate: bestOffer.expiryDate,
+          }
+        : null,
     });
   } catch (err) {
     return next(err);

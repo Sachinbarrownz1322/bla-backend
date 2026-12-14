@@ -29,6 +29,10 @@ import {
   createAdmissionEnrollment,
   assignBatchToAdmission,
   getEnrollmentStatement,
+  listOneTimeOffers,
+  createOneTimeOffer,
+  toggleOneTimeOffer,
+  getEligibleOneTimeOffer,
 } from '../controllers/feeController.js';
 import { authenticate } from '../middleware/auth.js';
 import { authorizeRoles } from '../middleware/rbac.js';
@@ -65,6 +69,10 @@ router.get('/otr-students', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR'), listOt
 router.post('/admissions', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR'), createAdmissionEnrollment);
 router.patch('/admissions/:id/assign-batch', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR'), assignBatchToAdmission);
 router.get('/enrollments/:id/statement', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR', 'STUDENT'), getEnrollmentStatement);
+router.get('/enrollments/:id/eligible-offer', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR', 'STUDENT'), getEligibleOneTimeOffer);
+router.get('/offers', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR', 'STUDENT'), listOneTimeOffers);
+router.post('/offers', authorizeRoles('SUPER_ADMIN', 'ADMIN'), createOneTimeOffer);
+router.patch('/offers/:id/toggle', authorizeRoles('SUPER_ADMIN', 'ADMIN'), toggleOneTimeOffer);
 router.get('/student/:studentId', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR'), getStudentFeeHistory);
 
 export default router;

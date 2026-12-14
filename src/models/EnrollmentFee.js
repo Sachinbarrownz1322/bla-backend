@@ -131,6 +131,19 @@ const EnrollmentFeeSchema = new mongoose.Schema(
       ],
       default: [],
     },
+    feeModificationHistory: {
+      type: [
+        {
+          previousFee: { type: Number, required: true },
+          revisedFee: { type: Number, required: true },
+          difference: { type: Number, required: true },
+          reason: { type: String, required: true, trim: true },
+          modifiedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+          modifiedAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+    },
   },
   {
     timestamps: true,
