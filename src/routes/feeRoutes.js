@@ -64,7 +64,7 @@ router.post('/payments/razorpay/order', authorizeRoles('STUDENT'), createEnrollm
 router.post('/payments/razorpay/verify', authorizeRoles('STUDENT'), verifyEnrollmentRazorpayPayment);
 router.post('/registration/razorpay/order', authorizeRoles('STUDENT'), createRegistrationRazorpayOrder);
 router.post('/registration/razorpay/verify', authorizeRoles('STUDENT'), verifyRegistrationRazorpayPayment);
-router.get('/receipt/:ledgerId', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR', 'STUDENT'), getFeeReceipt);
+router.get('/receipt/:ledgerId', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR', 'TRAINER', 'STUDENT'), getFeeReceipt);
 router.get('/me', authorizeRoles('STUDENT', 'ADMIN', 'SUPER_ADMIN'), getStudentFeeHistory);
 router.get('/otr-students', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR'), listOtrStudentsForAdmission);
 router.patch('/otr-students/:id/registration-fee', authorizeRoles('SUPER_ADMIN', 'ADMIN', 'HR'), updateOtrRegistrationFee);

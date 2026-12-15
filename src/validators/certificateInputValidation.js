@@ -29,8 +29,11 @@ export function addCertificateIssueRefinements(value, context) {
     if (!value.trainingStartDate) context.addIssue({ code: 'custom', path: ['trainingStartDate'], message: 'Start date is required.' });
     if (!value.trainingEndDate) context.addIssue({ code: 'custom', path: ['trainingEndDate'], message: 'End date is required.' });
     if (value.trainingStartDate && value.trainingEndDate) {
-      const period = validateTrainingDuration(value.trainingStartDate, value.trainingEndDate, value.duration);
-      if (!period.valid) context.addIssue({ code: 'custom', path: ['duration'], message: period.message });
+      const start = new Date(value.trainingStartDate);
+      const end = new Date(value.trainingEndDate);
+      if (!Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime()) && end < start) {
+        context.addIssue({ code: 'custom', path: ['trainingEndDate'], message: 'Training End Date cannot be earlier than Training Start Date.' });
+      }
     }
   }
   if (type === 'ASSESSMENT_PARTICIPATION' || type === 'ACHIEVEMENT' || type === 'MERIT') {

@@ -1,4 +1,7 @@
 import { Router } from 'express';
+import { User } from '../models/User.js';
+import { OTRProfile } from '../models/OTRProfile.js';
+import { EnrollmentFee } from '../models/EnrollmentFee.js';
 import { verifyStudentPublic } from '../controllers/otrController.js';
 import { listPublicCourses } from '../controllers/courseController.js';
 import { verifyCertificatePublic } from '../controllers/certificateController.js';
@@ -38,6 +41,76 @@ const reviewRateLimiter = createRateLimiter({
 });
 
 router.get('/verify-student/:otrNumber', verifyStudentPublic);
+router.post('/fee-status', otpRateLimiter, async (req, res, next) => {
+  try {
+    const name = String(req.body?.name || '').trim();
+    const identifier = String(req.body?.identifier || '').trim();
+    if (!name || !identifier) {
+      return res.status(400).json({ success: false, message: 'Name and Mobile / Email / OTR Number are required.' });
+    }
+
+    const idLower = identifier.toLowerCase();
+    const idUpper = identifier.toUpperCase();
+    const digits = identifier.replace(/\D/g, '');
+
+    let otr = await OTRProfile.findOne({
+      $or: [
+        { otrNumber: idUpper },
+        { email: idLower },
+        ...(digits.length >= 10 ? [{ mobile: { $regex: `${digits.slice(-10)}$` } }] : []),
+      ],
+    }).lean();
+
+    let user = null;
+    if (otr?.user) {
+      user = await User.findById(otr.user).select('name email phone').lean();
+    } else {
+      user = await User.findOne({
+        roleName: 'STUDENT',
+        $or: [
+          { email: idLower },
+          ...(digits.length >= 10 ? [{ phone: { $regex: `${digits.slice(-10)}$` } }] : []),
+        ],
+      }).select('name email phone').lean();
+      if (user) {
+        otr = await OTRProfile.findOne({ user: user._id }).lean();
+      }
+    }
+
+    const candidateName = String(otr?.fullName || user?.name || '').trim().toLowerCase();
+    if (!candidateName || (!candidateName.includes(name.toLowerCase()) && !name.toLowerCase().includes(candidateName))) {
+      return res.status(404).json({ success: false, message: 'No matching student record found. Please check your Name and Mobile / Email / OTR Number.' });
+    }
+
+    const studentId = otr?.user || user?._id;
+    const enrollments = studentId
+      ? await EnrollmentFee.find({ student: studentId, status: { $ne: 'CANCELLED' } })
+          .select('enrollmentCode courseTitle netPayable totalPaid outstandingBalance status')
+          .sort({ createdAt: -1 })
+          .lean()
+      : [];
+
+    return res.status(200).json({
+      success: true,
+      feeStatus: {
+        studentName: otr?.fullName || user?.name || name,
+        otrNumber: otr?.otrNumber || 'Pending',
+        registrationFeePaid: Boolean(otr?.registrationFeePaid),
+        registrationFeeAmount: Number(otr?.registrationFeeAmount || 500),
+        enrollments: enrollments.map((e) => ({
+          enrollmentCode: e.enrollmentCode || '',
+          courseTitle: e.courseTitle || 'Course Enrollment',
+          netPayable: Number(e.netPayable || 0),
+          totalPaid: Number(e.totalPaid || 0),
+          outstandingBalance: Number(e.outstandingBalance || 0),
+          status: e.status || 'ACTIVE',
+        })),
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
 router.get('/verify-certificate/:certificateId', verifyCertificatePublic);
 router.get('/courses', listPublicCourses);
 router.post('/inquiries', otpRateLimiter, validateBody(createInquirySchema), submitPublicInquiry);

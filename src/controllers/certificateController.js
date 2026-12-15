@@ -67,9 +67,12 @@ export async function issueManualStudentCertificate(req, res, next) {
     const training = isTrainingCertificateType(certificateType);
     const hasScore = ['ACHIEVEMENT', 'MERIT'].includes(certificateType);
     const templateConfig = data.templateConfig || getCertificateTemplate(settings, certificateType);
-    if (training) {
-      const mismatch = validateTrainingDuration(data.trainingStartDate, data.trainingEndDate, data.duration);
-      if (!mismatch.valid) return res.status(400).json({ success: false, message: mismatch.message });
+    if (training && data.trainingStartDate && data.trainingEndDate) {
+      const start = new Date(data.trainingStartDate);
+      const end = new Date(data.trainingEndDate);
+      if (!Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime()) && end < start) {
+        return res.status(400).json({ success: false, message: 'Training End Date cannot be earlier than Training Start Date.' });
+      }
     }
     const certificateId = await generateCertificateId();
     const websiteOrigin = (process.env.ALLOWED_ORIGINS || 'http://localhost:3000').split(',')[0].trim();
@@ -454,11 +457,20 @@ export async function issueCertificate(req, res, next) {
       }
     }
 
-    if (!student || student.roleName !== 'STUDENT' || !student.isActive) {
-      return res.status(400).json({ success: false, message: 'A valid active registered STUDENT account is required' });
+    if (studentId && !student) {
+      return res.status(400).json({
+        success: false,
+        message: 'Student Selection: Please select a valid active registered STUDENT account.',
+      });
+    }
+    if (student && (student.roleName !== 'STUDENT' || !student.isActive)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Student Account: This account is not an active STUDENT account. Please activate it or select another student.',
+      });
     }
 
-    const resolvedName = otr?.fullName || student.name || manualStudentName;
+    const resolvedName = otr?.fullName || student?.name || manualStudentName;
     const resolvedEmail = student?.email || manualStudentEmail || '';
     const isTraining = isTrainingCertificateType(certificateType);
     const hasScore = ['ACHIEVEMENT', 'MERIT'].includes(certificateType);
@@ -470,9 +482,12 @@ export async function issueCertificate(req, res, next) {
     if (isTraining && !resolvedCourseTitle) {
       return res.status(400).json({ success: false, message: 'Course title or valid courseId is required' });
     }
-    if (isTraining) {
-      const mismatch = validateTrainingDuration(trainingStartDate, trainingEndDate, duration);
-      if (!mismatch.valid) return res.status(400).json({ success: false, message: mismatch.message });
+    if (isTraining && trainingStartDate && trainingEndDate) {
+      const start = new Date(trainingStartDate);
+      const end = new Date(trainingEndDate);
+      if (!Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime()) && end < start) {
+        return res.status(400).json({ success: false, message: 'Training End Date cannot be earlier than Training Start Date.' });
+      }
     }
 
     if (otp) {
