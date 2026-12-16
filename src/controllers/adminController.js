@@ -232,7 +232,19 @@ export async function sendStaffOtp(req, res, next) {
         to: email,
         subject: `BLA ${roleName} Account Verification OTP`,
         text: `Your Barrownz Learning Academy (BLA) ${roleName} verification OTP is ${otp}. Valid for ${expiryMinutes} minutes.`,
-        html: `<p>Your Barrownz Learning Academy (BLA) <strong>${roleName}</strong> verification OTP is <strong style="font-size:18px;letter-spacing:2px;">${otp}</strong>.</p><p>Valid for ${expiryMinutes} minutes.</p>`,
+        html: `
+          <div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;background:#f8fafc;border-radius:12px;border:1px solid #e2e8f0;">
+            <div style="background:#ffffff;padding:28px;border-radius:10px;border:1px solid #e2e8f0;">
+              <h2 style="margin:0 0 8px;color:#2E3192;font-size:20px;">Barrownz Learning Academy</h2>
+              <p style="margin:0 0 16px;color:#64748b;font-size:13px;">${roleName} Account Verification</p>
+              <p style="margin:0 0 16px;color:#1e293b;font-size:14px;">Use the following 6-digit OTP to verify your <strong>${roleName}</strong> account:</p>
+              <div style="text-align:center;padding:16px;margin:16px 0;background:#eef6fc;border:1px solid #bfdbfe;border-radius:8px;">
+                <span style="font-size:28px;font-weight:700;letter-spacing:8px;color:#1e3a8a;">${otp}</span>
+              </div>
+              <p style="margin:0;color:#64748b;font-size:12px;">This OTP expires in ${expiryMinutes} minutes. Do not share it with anyone.</p>
+            </div>
+          </div>
+        `,
       });
     } catch (sendErr) {
       await VerificationOTP.deleteOne({ channel: 'EMAIL', target: email, verified: false });
