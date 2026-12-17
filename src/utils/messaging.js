@@ -111,6 +111,25 @@ export function classifySmtpError(err) {
   return { category: 'UNKNOWN_ERROR', retryable: false, statusCode: 502, userMessage: "We couldn't send your verification email right now. Please try again after a few minutes." };
 }
 
+function formatBlaEmailHtml(subject, html, text) {
+  const raw = String(html || '').trim();
+  if (raw && (raw.includes('max-width:5') || raw.includes('max-width: 5') || raw.includes('Barrownz Learning Academy</h2>'))) {
+    return raw;
+  }
+  const body = raw || `<p style="margin:0;color:#334155;font-size:14px;line-height:1.6;">${escapeHtml(text || '').replace(/\n/g, '<br/>')}</p>`;
+  return `
+    <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#f8fafc;border-radius:12px;border:1px solid #e2e8f0;">
+      <div style="background:#ffffff;padding:28px;border-radius:10px;border:1px solid #e2e8f0;">
+        <h2 style="margin:0 0 6px;color:#2E3192;font-size:20px;">Barrownz Learning Academy</h2>
+        <p style="margin:0 0 18px;color:#64748b;font-size:12px;">${escapeHtml(subject || 'Official Notification')}</p>
+        <div style="color:#1e293b;font-size:14px;line-height:1.6;">${body}</div>
+        <hr style="border:none;border-top:1px solid #e2e8f0;margin:22px 0 14px;" />
+        <p style="margin:0;color:#64748b;font-size:12px;">Barrownz Learning Academy • Lucknow</p>
+      </div>
+    </div>
+  `;
+}
+
 export async function sendEmail({ to, toName, subject, text, html }, _transportOverride = null) {
   const recipient = String(to || '').trim();
   if (!recipient || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
@@ -118,6 +137,7 @@ export async function sendEmail({ to, toName, subject, text, html }, _transportO
     err.statusCode = 400;
     throw err;
   }
+  const formattedHtml = formatBlaEmailHtml(subject, html, text);
 
   const webhookUrl = (process.env.GMAIL_WEBHOOK_URL || '').trim();
   if (!_transportOverride && webhookUrl) {
@@ -133,7 +153,7 @@ export async function sendEmail({ to, toName, subject, text, html }, _transportO
           toName: toName || '',
           subject,
           text: text || '',
-          html: html || '',
+          html: formattedHtml,
           fromName,
         }),
       });

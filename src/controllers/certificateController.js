@@ -635,8 +635,28 @@ export async function issueCertificate(req, res, next) {
       try {
         await sendEmail({
           to: resolvedEmail,
-          subject: `BLA Certificate Issued (#${certificateNumber}) - ${certificateId}`,
-          html: `<p>Dear ${certificate.studentName},</p><p>This is to confirm that your <strong>Certificate #${certificateNumber}</strong> (<strong>${certificateType.replace(/_/g, ' ')}</strong>) has been officially issued by Barrownz Learning Academy.</p><p><strong>Certificate ID:</strong> ${certificateId}<br/><strong>Certificate Type:</strong> ${certificateType.replace(/_/g, ' ')}<br/><strong>Course:</strong> ${resolvedCourseTitle}<br/><strong>Total Certificates Issued to This Email:</strong> ${certificateNumber}</p><p>Please contact Barrownz Learning Academy HR / Administration to collect your certificate.</p><p>Thank you,<br/>Barrownz Learning Academy</p>`,
+          subject: `BLA Certificate Issued - ${certificateId}`,
+          html: `
+            <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#f8fafc;border-radius:12px;border:1px solid #e2e8f0;">
+              <div style="background:#ffffff;padding:28px;border-radius:10px;border:1px solid #e2e8f0;">
+                <h2 style="margin:0 0 6px;color:#2E3192;font-size:20px;">Barrownz Learning Academy</h2>
+                <p style="margin:0 0 18px;color:#64748b;font-size:13px;">Official Certificate Issued</p>
+                <p style="margin:0 0 14px;color:#1e293b;font-size:14px;">Dear <strong>${certificate.studentName}</strong>,</p>
+                <p style="margin:0 0 16px;color:#334155;font-size:14px;line-height:1.5;">
+                  Aapka <strong>${certificateType.replace(/_/g, ' ')}</strong> certificate successfully generate ho chuka hai.
+                </p>
+                <div style="padding:14px 16px;margin:16px 0;background:#eef6fc;border:1px solid #bfdbfe;border-radius:8px;font-size:13px;color:#1e293b;line-height:1.7;">
+                  <div><strong>Certificate ID:</strong> <span style="font-family:monospace;color:#1e3a8a;font-weight:700;">${certificateId}</span></div>
+                  ${resolvedCourseTitle ? `<div><strong>Course / Program:</strong> ${resolvedCourseTitle}</div>` : ''}
+                  <div><strong>Type:</strong> ${certificateType.replace(/_/g, ' ')}</div>
+                </div>
+                ${verificationUrl ? `<p style="margin:18px 0;"><a href="${verificationUrl}" style="display:inline-block;padding:10px 18px;background:#2E3192;color:#ffffff;text-decoration:none;border-radius:8px;font-size:13px;font-weight:700;">Verify Certificate Online</a></p>` : ''}
+                <p style="margin:0;color:#475569;font-size:13px;line-height:1.5;">
+                  Aap apna certificate online verify kar sakte hain ya Barrownz Learning Academy office se collect kar sakte hain. Adhik jankari ke liye hamare office me sampark karein.
+                </p>
+              </div>
+            </div>
+          `,
         });
         certificate.emailStatus = 'SENT';
         certificate.emailError = '';
