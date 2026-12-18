@@ -220,6 +220,7 @@ export async function changePassword(req, res, next) {
     return res.status(200).json({
       success: true,
       message: 'Password updated successfully',
+      token,
     });
   } catch (err) {
     return next(err);

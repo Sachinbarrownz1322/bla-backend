@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { Webinar } from '../models/Webinar.js';
 import { User } from '../models/User.js';
 import { OTRProfile } from '../models/OTRProfile.js';
 import { EnrollmentFee } from '../models/EnrollmentFee.js';
@@ -113,6 +114,18 @@ router.post('/fee-status', otpRateLimiter, async (req, res, next) => {
 });
 router.get('/verify-certificate/:certificateId', verifyCertificatePublic);
 router.get('/courses', listPublicCourses);
+router.get('/webinars', async (_req, res, next) => {
+  try {
+    const webinars = await Webinar.find({ isActive: true, status: { $ne: 'cancelled' } })
+      .select('-createdBy -__v')
+      .sort({ date: 1 })
+      .limit(12)
+      .lean();
+    return res.status(200).json({ success: true, webinars });
+  } catch (err) {
+    return next(err);
+  }
+});
 router.post('/inquiries', otpRateLimiter, validateBody(createInquirySchema), submitPublicInquiry);
 router.get('/reviews', getPublicReviews);
 router.post('/reviews', reviewRateLimiter, validateBody(submitPublicReviewSchema), submitPublicReview);

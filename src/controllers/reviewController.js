@@ -1,8 +1,6 @@
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import { CmsTestimonial } from '../models/CmsModels.js';
-import { User } from '../models/User.js';
-import { Notification } from '../models/Notification.js';
 import { logAudit } from '../utils/auditLogger.js';
 
 export const submitPublicReviewSchema = z.object({
@@ -30,6 +28,14 @@ export const moderateReviewSchema = z.object({
   review: z.string().trim().min(5).max(1200).optional(),
   courseName: z.string().trim().max(160).optional(),
 });
+
+function sanitizeReviewText(value = '') {
+  return String(value)
+    .replace(/<\s*script\b[^>]*>[\s\S]*?<\s*\/\s*script\s*>/gi, '')
+    .replace(/<[^>]*>/g, '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .trim();
+}
 
 function computeReviewStats(items = []) {
   const breakdown = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
@@ -91,11 +97,18 @@ export async function getPublicReviews(req, res, next) {
 }
 
 /**
- * Public: Submit a new student review & rating (starts as PENDING until Admin approves).
+ * Public: Submit a new student review & rating and publish it immediately.
  */
 export async function submitPublicReview(req, res, next) {
   try {
-    const { studentName, email, courseName, companyOrCollege, rating, review, website } = req.body;
+    const { email, rating, website } = req.body;
+    const studentName = sanitizeReviewText(req.body.studentName);
+    const courseName = sanitizeReviewText(req.body.courseName);
+    const companyOrCollege = sanitizeReviewText(req.body.companyOrCollege);
+    const review = sanitizeReviewText(req.body.review);
+    if (studentName.length < 2 || review.length < 10) {
+      return res.status(400).json({ success: false, message: 'Review details are invalid after sanitization.' });
+    }
 
     // Silent honeypot check
     if (website && website.trim()) {
@@ -126,7 +139,7 @@ export async function submitPublicReview(req, res, next) {
     if (existingDup) {
       return res.status(409).json({
         success: false,
-        message: 'You have already submitted this review. It is awaiting or completed moderation.',
+        message: 'You have already submitted this review.',
       });
     }
 
@@ -139,36 +152,14 @@ export async function submitPublicReview(req, res, next) {
       review,
       reviewDate: new Date(),
       source: 'WEBSITE_REVIEW',
-      moderationStatus: 'PENDING',
+      moderationStatus: 'APPROVED',
       showOnCampusMap: true,
-      status: 'DRAFT',
+      status: 'PUBLISHED',
       isActive: true,
       isDeleted: false,
+      publishedAt: new Date(),
+      reviewDate: new Date(),
     });
-
-    try {
-      const admins = await User.find({
-        roleName: { $in: ['SUPER_ADMIN', 'ADMIN'] },
-        isActive: true,
-      })
-        .select('_id')
-        .lean();
-
-      if (admins.length > 0) {
-        await Notification.insertMany(
-          admins.map((admin) => ({
-            recipient: admin._id,
-            targetRole: 'ADMIN',
-            title: `New ${rating}★ Review Submitted`,
-            message: `${studentName} submitted a review for "${courseName || 'BLA'}". Approve in Reviews & Ratings to publish live.`,
-            type: 'INFO',
-            link: '/admin/reviews',
-          }))
-        );
-      }
-    } catch {
-      // Non-blocking notification
-    }
 
     await logAudit({
       req,
@@ -182,8 +173,7 @@ export async function submitPublicReview(req, res, next) {
 
     return res.status(201).json({
       success: true,
-      message:
-        'Thank you! Your review has been submitted for Admin approval and will go live once approved.',
+      message: 'Thank you! Your review is now live on the website.',
       reviewId: created._id,
     });
   } catch (err) {

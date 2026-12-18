@@ -44,6 +44,17 @@ const StudentDocumentSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    status: {
+      type: String,
+      enum: ["PENDING", "APPROVED", "REJECTED", "RESUBMISSION_REQUIRED"],
+      default: "PENDING",
+      index: true,
+    },
+    remarks: {
+      type: String,
+      trim: true,
+      default: "",
+    },
     verifiedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",

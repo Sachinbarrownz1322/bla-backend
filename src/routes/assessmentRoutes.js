@@ -46,17 +46,17 @@ router.post('/share/:token/start', authorizeRoles('STUDENT'), startAssessmentByS
 router.get('/', listAssessments);
 router.get('/:id', getAssessmentDetails);
 
-// Authoring & management (Admin + Trainer)
+// Authoring & management (Admin + HR + Trainer)
 router.post(
   '/',
-  authorizeRoles('ADMIN', 'SUPER_ADMIN', 'TRAINER'),
+  authorizeRoles('ADMIN', 'SUPER_ADMIN', 'TRAINER', 'HR'),
   validateBody(createAssessmentSchema),
   createAssessment
 );
-router.delete('/:id', authorizeRoles('ADMIN', 'SUPER_ADMIN', 'TRAINER'), deleteAssessment);
+router.delete('/:id', authorizeRoles('ADMIN', 'SUPER_ADMIN', 'TRAINER', 'HR'), deleteAssessment);
 router.patch(
   '/:id',
-  authorizeRoles('ADMIN', 'SUPER_ADMIN', 'TRAINER'),
+  authorizeRoles('ADMIN', 'SUPER_ADMIN', 'TRAINER', 'HR'),
   validateBody(updateAssessmentSchema),
   updateAssessment
 );
@@ -78,24 +78,24 @@ router.delete(
 );
 router.post(
   '/:id/questions',
-  authorizeRoles('ADMIN', 'SUPER_ADMIN', 'TRAINER'),
+  authorizeRoles('ADMIN', 'SUPER_ADMIN', 'TRAINER', 'HR'),
   validateBody(addQuestionsSchema),
   addQuestions
 );
 router.delete(
   '/:id/questions/:questionId',
-  authorizeRoles('ADMIN', 'SUPER_ADMIN', 'TRAINER'),
+  authorizeRoles('ADMIN', 'SUPER_ADMIN', 'TRAINER', 'HR'),
   deleteQuestion
 );
 router.patch(
   '/:id/questions/:questionId',
-  authorizeRoles('ADMIN', 'SUPER_ADMIN', 'TRAINER'),
+  authorizeRoles('ADMIN', 'SUPER_ADMIN', 'TRAINER', 'HR'),
   validateBody(updateQuestionSchema),
   updateQuestion
 );
 router.get(
   '/:id/submissions',
-  authorizeRoles('ADMIN', 'SUPER_ADMIN', 'TRAINER'),
+  authorizeRoles('ADMIN', 'SUPER_ADMIN', 'TRAINER', 'HR'),
   getAssessmentSubmissions
 );
 

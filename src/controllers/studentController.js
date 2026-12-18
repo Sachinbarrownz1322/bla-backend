@@ -117,7 +117,8 @@ export async function updateStudentProfile(req, res, next) {
     const { alternatePhone, address, education } = req.body;
     if (alternatePhone !== undefined) profile.alternatePhone = alternatePhone;
     if (address) {
-      profile.address = { ...profile.address.toObject(), ...address };
+      const baseAddr = profile.address?.toObject ? profile.address.toObject() : (profile.address || {});
+      profile.address = { ...baseAddr, ...address };
     }
     if (education?.percentageOrCgpa !== undefined) {
       profile.education.percentageOrCgpa = education.percentageOrCgpa;

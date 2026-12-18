@@ -88,7 +88,7 @@ test('getAssessmentByShareToken controller: question select string excludes corr
   const src = fs.default.readFileSync(
     path.default.resolve('src/controllers/assessmentController.js'),
     'utf8'
-  );
+  ).replace(/\r\n/g, '\n');
 
   const fnIdx = src.indexOf('export async function getAssessmentByShareToken(');
   assert.ok(fnIdx !== -1, 'getAssessmentByShareToken function must exist');
@@ -148,7 +148,7 @@ test('finalizeAndGradeSubmission: explicitly selects +correctOption for scoring'
   const src = fs.default.readFileSync(
     path.default.resolve('src/controllers/assessmentController.js'),
     'utf8'
-  );
+  ).replace(/\r\n/g, '\n');
 
   const fnIdx = src.indexOf('async function finalizeAndGradeSubmission(');
   assert.ok(fnIdx !== -1, 'finalizeAndGradeSubmission function must exist');
@@ -171,7 +171,7 @@ test('getAssessmentDetails: STUDENT branch uses countDocuments and returns quest
   const src = fs.default.readFileSync(
     path.default.resolve('src/controllers/assessmentController.js'),
     'utf8'
-  );
+  ).replace(/\r\n/g, '\n');
 
   const fnIdx = src.indexOf('export async function getAssessmentDetails(');
   assert.ok(fnIdx !== -1, 'getAssessmentDetails function must exist');

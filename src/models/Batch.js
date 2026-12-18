@@ -76,10 +76,20 @@ const BatchSchema = new mongoose.Schema(
     ],
     status: {
       type: String,
-      enum: ["UPCOMING", "ONGOING", "COMPLETED", "ARCHIVED"],
+      enum: ["PENDING_APPROVAL", "UPCOMING", "ONGOING", "COMPLETED", "ARCHIVED", "APPROVED", "REJECTED"],
       default: "UPCOMING",
       index: true,
     },
+    approvalStatus: {
+      type: String,
+      enum: ["PENDING", "APPROVED", "REJECTED"],
+      default: "APPROVED",
+      index: true,
+    },
+    createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    approvedAt: { type: Date, default: null },
+    rejectionReason: { type: String, trim: true, default: "" },
   },
   {
     timestamps: true,

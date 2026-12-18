@@ -27,7 +27,7 @@ async function syncCourseToPromoCard(course) {
 
 export async function listPublicCourses(req, res, next) {
   try {
-    const filter = { isActive: true };
+    const filter = { isActive: true, approvalStatus: { $ne: 'REJECTED' }, $or: [{ approvalStatus: 'APPROVED' }, { approvalStatus: { $exists: false } }] };
     if (req.query.category) {
       filter.category = String(req.query.category);
     }
@@ -80,7 +80,17 @@ export async function createCourse(req, res, next) {
       });
     }
 
-    const course = await Course.create({ ...req.body, code, slug });
+    const requiresAdminApproval = req.user.roleName === 'HR';
+    const course = await Course.create({
+      ...req.body,
+      code,
+      slug,
+      isActive: requiresAdminApproval ? false : (req.body.isActive !== false),
+      approvalStatus: requiresAdminApproval ? 'PENDING' : 'APPROVED',
+      createdBy: req.user.id,
+      approvedBy: requiresAdminApproval ? null : req.user.id,
+      approvedAt: requiresAdminApproval ? null : new Date(),
+    });
 
     await logAudit({
       req,
@@ -95,7 +105,58 @@ export async function createCourse(req, res, next) {
 
     return res.status(201).json({
       success: true,
-      message: 'Course created successfully',
+      message: requiresAdminApproval ? 'Course created and awaiting Admin approval' : 'Course created successfully',
+      course,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function approveOrRejectCourse(req, res, next) {
+  try {
+    const decision = String(req.body?.decision || '').trim().toUpperCase();
+    const reason = String(req.body?.reason || '').trim();
+    if (!['APPROVED', 'REJECTED'].includes(decision)) {
+      return res.status(400).json({ success: false, message: 'decision must be APPROVED or REJECTED' });
+    }
+    if (decision === 'REJECTED' && !reason) {
+      return res.status(400).json({ success: false, message: 'Rejection reason is required.' });
+    }
+
+    const course = await Course.findById(req.params.id);
+    if (!course) {
+      return res.status(404).json({ success: false, message: 'Course not found.' });
+    }
+    if (course.approvalStatus !== 'PENDING') {
+      return res.status(409).json({ success: false, message: `Course is already ${course.approvalStatus.toLowerCase()}.` });
+    }
+    if (course.createdBy && String(course.createdBy) === String(req.user.id)) {
+      return res.status(403).json({ success: false, message: 'The course creator cannot approve or reject this course.' });
+    }
+
+    course.approvalStatus = decision;
+    course.isActive = decision === 'APPROVED';
+    course.approvedBy = req.user.id;
+    course.approvedAt = new Date();
+    course.rejectionReason = decision === 'REJECTED' ? reason : '';
+    await course.save();
+    await syncCourseToPromoCard(course);
+
+    await logAudit({
+      req,
+      actor: req.user.id,
+      actorEmail: req.user.email,
+      role: req.user.roleName,
+      action: decision === 'APPROVED' ? 'COURSE_APPROVED' : 'COURSE_REJECTED',
+      targetCollection: 'courses',
+      targetId: course._id,
+      details: { decision, reason: course.rejectionReason },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: decision === 'APPROVED' ? 'Course approved successfully.' : 'Course rejected.',
       course,
     });
   } catch (err) {
@@ -105,20 +166,73 @@ export async function createCourse(req, res, next) {
 
 export async function updateCourse(req, res, next) {
   try {
-    const course = await Course.findByIdAndUpdate(
-      req.params.id,
-      { $set: req.body },
-      { returnDocument: 'after', runValidators: true }
-    );
-
-    if (!course) {
+    if (!/^[a-f\d]{24}$/i.test(String(req.params.id))) {
+      return res.status(400).json({ success: false, message: 'Invalid course ID.' });
+    }
+    const existing = await Course.findById(req.params.id).select('code createdBy durationWeeks durationDays fee discountPercent discountDueDate approvalStatus isActive approvedBy approvedAt rejectionReason').lean();
+    if (!existing) {
       return res.status(404).json({
         success: false,
         message: 'Course not found',
       });
     }
+    if (req.user?.roleName === 'TRAINER' && existing.createdBy && String(existing.createdBy) !== String(req.user.id)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied: you can only edit courses you created.',
+      });
+    }
 
-    await syncCourseToPromoCard(course);
+    const allowedFields = [
+      'title', 'code', 'slug', 'category', 'durationDays', 'durationWeeks', 'fee',
+      'discountPercent', 'discountDueDate', 'startDate', 'endDate',
+      'thumbnailUrl', 'description', 'isActive',
+    ];
+    const updates = {};
+    for (const key of allowedFields) {
+      if (Object.prototype.hasOwnProperty.call(req.body, key) && req.body[key] !== undefined) {
+        updates[key] = req.body[key];
+      }
+    }
+
+    if (!Object.prototype.hasOwnProperty.call(updates, 'code')) {
+      updates.code = existing.code;
+    }
+    if (!Object.prototype.hasOwnProperty.call(updates, 'durationWeeks')) {
+      updates.durationWeeks = existing.durationWeeks;
+    }
+    if (!Object.prototype.hasOwnProperty.call(updates, 'durationDays')) {
+      updates.durationDays = existing.durationDays;
+    }
+    if (!Object.prototype.hasOwnProperty.call(updates, 'fee')) {
+      updates.fee = existing.fee;
+    }
+    for (const field of ['discountPercent', 'discountDueDate', 'approvalStatus', 'isActive', 'approvedBy', 'approvedAt', 'rejectionReason']) {
+      if (!Object.prototype.hasOwnProperty.call(updates, field)) updates[field] = existing[field];
+    }
+    delete updates.approvalStatus;
+    delete updates.approvedBy;
+    delete updates.approvedAt;
+    delete updates.rejectionReason;
+
+    const courseDoc = await Course.findById(req.params.id).select('+code');
+    if (!courseDoc) return res.status(404).json({ success: false, message: 'Course not found' });
+    const candidate = courseDoc;
+    for (const [key, value] of Object.entries(updates)) candidate.set(key, value);
+    candidate.set('code', updates.code || existing.code);
+    await candidate.validate();
+    const persisted = await Course.collection.findOneAndUpdate(
+      { _id: candidate._id },
+      { $set: Object.fromEntries(Object.keys(updates).map((key) => [key, candidate.get(key)])) },
+      { returnDocument: 'after' }
+    );
+    const course = persisted.value || persisted;
+    if (!course) {
+      return res.status(404).json({ success: false, message: 'Course not found' });
+    }
+
+    const responseCourse = course;
+    await syncCourseToPromoCard(responseCourse);
 
     await logAudit({
       req,
@@ -134,7 +248,7 @@ export async function updateCourse(req, res, next) {
     return res.status(200).json({
       success: true,
       message: 'Course updated successfully',
-      course,
+      course: responseCourse,
     });
   } catch (err) {
     return next(err);

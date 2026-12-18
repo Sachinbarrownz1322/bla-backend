@@ -16,6 +16,8 @@ const JobApplicationSchema = new mongoose.Schema(
       enum: ['NEW', 'REVIEWED', 'SHORTLISTED', 'REJECTED'],
       default: 'NEW',
     },
+    statusChangedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    statusChangedAt: { type: Date, default: null },
   },
   { timestamps: true }
 );

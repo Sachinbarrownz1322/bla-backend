@@ -10,6 +10,9 @@ function buildBatchScopeFilter(user) {
   if (user.roleName === 'SUPER_ADMIN' || user.roleName === 'ADMIN') {
     return {};
   }
+  if (user.roleName === 'HR') {
+    return {};
+  }
   if (user.roleName === 'TRAINER') {
     return { $or: [{ trainer: user.id }, { coTrainers: user.id }] };
   }
@@ -89,10 +92,16 @@ export async function createBatch(req, res, next) {
       return res.status(400).json({ success: false, message: 'Primary trainer must be an active Trainer or Admin user' });
     }
 
+    const requiresAdminApproval = req.user.roleName === 'HR';
     const batch = await Batch.create({
       ...data,
       startDate: new Date(data.startDate),
       endDate: data.endDate ? new Date(data.endDate) : null,
+      status: requiresAdminApproval ? 'PENDING_APPROVAL' : (data.status || 'UPCOMING'),
+      approvalStatus: requiresAdminApproval ? 'PENDING' : 'APPROVED',
+      createdBy: req.user.id,
+      approvedBy: requiresAdminApproval ? null : req.user.id,
+      approvedAt: requiresAdminApproval ? null : new Date(),
     });
 
     await logAudit({
@@ -108,7 +117,7 @@ export async function createBatch(req, res, next) {
 
     return res.status(201).json({
       success: true,
-      message: 'Batch created successfully',
+      message: requiresAdminApproval ? 'Batch created and awaiting Admin approval' : 'Batch created successfully',
       batch,
     });
   } catch (err) {
@@ -116,6 +125,55 @@ export async function createBatch(req, res, next) {
   }
 }
 
+export async function approveOrRejectBatch(req, res, next) {
+  try {
+    const decision = String(req.body?.decision || '').trim().toUpperCase();
+    const reason = String(req.body?.reason || '').trim();
+    if (!['APPROVED', 'REJECTED'].includes(decision)) {
+      return res.status(400).json({ success: false, message: 'decision must be APPROVED or REJECTED' });
+    }
+    if (decision === 'REJECTED' && !reason) {
+      return res.status(400).json({ success: false, message: 'Rejection reason is required.' });
+    }
+
+    const batch = await Batch.findById(req.params.id);
+    if (!batch) {
+      return res.status(404).json({ success: false, message: 'Batch not found.' });
+    }
+    if (batch.approvalStatus !== 'PENDING') {
+      return res.status(409).json({ success: false, message: `Batch is already ${batch.approvalStatus.toLowerCase()}.` });
+    }
+    if (batch.createdBy && String(batch.createdBy) === String(req.user.id)) {
+      return res.status(403).json({ success: false, message: 'The batch creator cannot approve or reject this batch.' });
+    }
+
+    batch.approvalStatus = decision;
+    batch.status = decision === 'APPROVED' ? 'UPCOMING' : 'REJECTED';
+    batch.approvedBy = req.user.id;
+    batch.approvedAt = new Date();
+    batch.rejectionReason = decision === 'REJECTED' ? reason : '';
+    await batch.save();
+
+    await logAudit({
+      req,
+      actor: req.user.id,
+      actorEmail: req.user.email,
+      role: req.user.roleName,
+      action: decision === 'APPROVED' ? 'BATCH_APPROVED' : 'BATCH_REJECTED',
+      targetCollection: 'batches',
+      targetId: batch._id,
+      details: { decision, reason: batch.rejectionReason },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: decision === 'APPROVED' ? 'Batch approved successfully.' : 'Batch rejected.',
+      batch,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
 export async function updateBatch(req, res, next) {
   try {
     const payload = { ...req.body };
@@ -159,6 +217,12 @@ export async function enrollStudentInBatch(req, res, next) {
     const batch = await Batch.findById(req.params.id);
     if (!batch) {
       return res.status(404).json({ success: false, message: 'Batch not found' });
+    }
+    if (batch.approvalStatus === 'PENDING' || batch.status === 'PENDING_APPROVAL') {
+      return res.status(409).json({ success: false, message: 'Pending batches cannot accept student enrollments.' });
+    }
+    if (batch.approvalStatus === 'REJECTED') {
+      return res.status(409).json({ success: false, message: 'Rejected batches cannot accept student enrollments.' });
     }
 
     let otrProfile = null;
