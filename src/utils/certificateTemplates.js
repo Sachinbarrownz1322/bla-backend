@@ -131,7 +131,24 @@ export function getCertificateTemplate(settings, certificateType) {
 
 export function getCertificateTemplateVersion(settings, certificateType) {
   const type = normalizeCertificateType(certificateType);
-  return settings?.templateVersions?.[type] || settings?.templateVersion || 1;
+  return settings?.templateVersions?.[type] || (type === 'TRAINING_COMPLETION' ? settings?.templateVersion : null) || 1;
+}
+
+export function normalizeCertificateEvent(eventData, certificateType, title, gradeOrScore) {
+  if (isTrainingCertificateType(certificateType)) return {};
+  const event = { ...(eventData || {}) };
+  if (['ASSESSMENT_PARTICIPATION', 'ACHIEVEMENT', 'MERIT'].includes(certificateType)) {
+    event.assessmentName = event.assessmentName || event.eventName || title || '';
+  }
+  if (['WORKSHOP_PARTICIPATION', 'WORKSHOP'].includes(certificateType)) {
+    event.workshopName = event.workshopName || event.eventName || '';
+  }
+  if (certificateType === 'INDUSTRIAL_VISIT') event.eventTopic = event.eventTopic || event.eventName || title || '';
+  if (certificateType === 'SEMINAR_PARTICIPATION') event.seminarName = event.seminarName || event.eventName || '';
+  if (['MERIT', 'ACHIEVEMENT'].includes(certificateType) && gradeOrScore && !event.grade && !event.score) {
+    event.grade = gradeOrScore;
+  }
+  return event;
 }
 
 export function validateCertificateTemplate(templateConfig, certificateType) {
@@ -142,6 +159,23 @@ export function validateCertificateTemplate(templateConfig, certificateType) {
   const type = normalizeCertificateType(rawType);
   const allowed = new Set(CERTIFICATE_TYPE_PLACEHOLDERS[type] || COMMON_PLACEHOLDERS);
   const errors = [];
+  const textLimits = {
+    heading: 120, title: 120, subtitle: 100, organizationName: 160, institutionName: 160,
+    introductoryStatement: 220, mainWording: 750, completionStatement: 750, statement: 750,
+    closingMessage: 320, footerText: 320, signatureDesignation: 120, signatoryName: 120,
+    websiteText: 120, websiteUrl: 120, studentCollege: 160, studentStream: 100, slogan: 120,
+  };
+  for (const [key, max] of Object.entries(textLimits)) {
+    const value = templateConfig?.[key];
+    if (value !== undefined && (typeof value !== 'string' || value.length > max)) {
+      errors.push(`${key} must be plain text with up to ${max} characters.`);
+    }
+  }
+  const blocks = templateConfig?.optionalTextBlocks;
+  if (blocks !== undefined && (!Array.isArray(blocks) || blocks.length > 4
+    || blocks.some((text) => typeof text !== 'string' || text.length > 250))) {
+    errors.push('Optional text blocks support up to four lines of 250 characters each.');
+  }
   const visit = (value, path = 'templateConfig') => {
     if (typeof value === 'string') {
       if (/<\/?[a-z][^>]*>|javascript\s*:/i.test(value)) errors.push(`${path} must contain plain text, not HTML or JavaScript.`);
@@ -167,9 +201,16 @@ function cleanText(value) {
 export function resolveCertificateTemplate(templateConfig, values = {}, certificateType) {
   const type = normalizeCertificateType(certificateType);
   const fallbackTemplate = DEFAULT_CERTIFICATE_TEMPLATES[type] || DEFAULT_CERTIFICATE_TEMPLATES.TRAINING_COMPLETION;
-  const input = templateConfig && typeof templateConfig === 'object'
-    ? templateConfig
-    : fallbackTemplate;
+  const overrides = templateConfig || {};
+  const input = {
+    ...fallbackTemplate,
+    ...overrides,
+    heading: overrides.heading || overrides.title || fallbackTemplate.heading,
+    organizationName: overrides.organizationName || overrides.institutionName || fallbackTemplate.organizationName,
+    signatureDesignation: overrides.signatureDesignation || overrides.signatoryName || fallbackTemplate.signatureDesignation,
+    websiteText: overrides.websiteText || overrides.websiteUrl || fallbackTemplate.websiteText,
+    mainWording: overrides.mainWording || overrides.completionStatement || overrides.statement || fallbackTemplate.mainWording,
+  };
   const tokens = {
     studentName: values.studentName, courseName: values.courseName, trainingDuration: values.trainingDuration,
     startDate: values.startDate, endDate: values.endDate, assessmentName: values.assessmentName,
@@ -178,7 +219,7 @@ export function resolveCertificateTemplate(templateConfig, values = {}, certific
     trainerName: values.trainerName, speakerName: values.speakerName, eventDuration: values.eventDuration,
     score: values.score, grade: values.grade, rank: values.rank, achievement: values.achievement,
     issueDate: values.issueDate, certificateId: values.certificateId, qrCode: values.qrCode,
-    organizationName: input.organizationName || values.organizationName || academy,
+    organizationName: values.organizationName || input.organizationName || academy,
   };
   const resolve = (value, key = '') => {
     if (typeof value === 'string') {

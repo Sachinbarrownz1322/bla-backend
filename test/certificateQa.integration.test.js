@@ -17,11 +17,15 @@ import certificateRoutes from '../src/routes/certificateRoutes.js';
 import assessmentRoutes from '../src/routes/assessmentRoutes.js';
 import { verifyCertificatePublic } from '../src/controllers/certificateController.js';
 import { hashPassword } from '../src/utils/password.js';
+import { issueAssessmentCertificate } from '../src/utils/assessmentCertificate.js';
+import { PublicAssessmentAttempt } from '../src/models/PublicAssessmentAttempt.js';
+import { Batch } from '../src/models/Batch.js';
 
 const QA_DB_NAME = 'bla_certificate_qa';
-const QA_MONGO_URI = `mongodb://127.0.0.1:27017/${QA_DB_NAME}`;
+const QA_MONGO_URI = process.env.CERTIFICATE_TEST_MONGO_URI || 'mongodb://127.0.0.1:27017';
 process.env.JWT_SECRET = 'certificate_qa_only_secret_2026';
 process.env.ALLOWED_ORIGINS = 'http://localhost:3000';
+process.env.PUBLIC_WEBSITE_URL = 'http://localhost:3000';
 delete process.env.GMAIL_WEBHOOK_URL;
 delete process.env.GMAIL_USER;
 delete process.env.GMAIL_APP_PASSWORD;
@@ -54,7 +58,7 @@ async function login(email, password) {
 }
 
 test.before(async () => {
-  await mongoose.connect(QA_MONGO_URI, { serverSelectionTimeoutMS: 3000 });
+  await mongoose.connect(QA_MONGO_URI, { dbName: QA_DB_NAME, serverSelectionTimeoutMS: 3000 });
   assert.equal(mongoose.connection.name, QA_DB_NAME, 'Refusing to seed unless connected to the dedicated local QA database');
   await mongoose.connection.dropDatabase();
   await Certificate.syncIndexes();
@@ -169,6 +173,7 @@ test('manual and registered certificates are isolated, authorized, snapshotted, 
   };
   const disabledIssue = await request('/api/certificates/manual-student', { method: 'POST', token: tokens.ADMIN, body: manual });
   assert.equal(disabledIssue.status, 403);
+  assert.equal((await request('/api/certificates', { method: 'POST', token: tokens.HR, body: manual })).status, 400);
   const unauthToggle = await request('/api/certificates/manual-mode', { method: 'PATCH', body: { manualStudentCertificateEnabled: true } });
   assert.equal(unauthToggle.status, 401);
   for (const role of ['TRAINER', 'STUDENT']) {
@@ -275,7 +280,16 @@ test('manual and registered certificates are isolated, authorized, snapshotted, 
     assert.equal(verified.status, 200);
     assert.equal(verified.json.verified, true);
     assert.equal(verified.json.certificate.certificateId, cert.certificateId);
+    assert.equal(verified.json.certificate.templateConfig, undefined);
+    assert.equal(verified.json.certificate.otrNumber, undefined);
   }
+  await Course.updateOne({ _id: course._id }, { $set: { title: 'Renamed QA course' } });
+  const original = await request(`/api/public/verify-certificate/${registeredCert.certificateId}`);
+  assert.equal(original.json.certificate.courseTitle, course.title);
+  const owned = await request('/api/certificates', { token: tokens.STUDENT });
+  assert.ok(owned.json.certificates.every((cert) => String(cert.user._id) === String(users.STUDENT._id)));
+  assert.ok(owned.json.certificates.some((cert) => cert.certificateId === registeredCert.certificateId));
+  assert.equal((await request('/api/certificates', { token: tokens.TRAINER })).status, 403);
   const revoke = await request(`/api/certificates/${manualCert._id}/revoke`, {
     method: 'PATCH',
     token: tokens.ADMIN,
@@ -286,6 +300,7 @@ test('manual and registered certificates are isolated, authorized, snapshotted, 
   assert.equal(revokedVerify.status, 200);
   assert.equal(revokedVerify.json.verified, false);
   assert.equal(revokedVerify.json.certificate.isRevoked, true);
+  assert.equal((await request(`/api/certificates/${manualCert._id}/retry-notification`, { method: 'POST', token: tokens.HR })).status, 409);
   const invalidVerify = await request('/api/public/verify-certificate/NOT-A-REAL-CERT-ID');
   assert.equal(invalidVerify.status, 404);
 
@@ -293,4 +308,46 @@ test('manual and registered certificates are isolated, authorized, snapshotted, 
   assert.equal(disabled.status, 200);
   assert.equal(disabled.json.settings.manualStudentCertificateEnabled, false);
   assert.equal(await Certificate.countDocuments({ sourceType: 'MANUAL_STUDENT_CERTIFICATE' }), 1);
+});
+
+test('results use assessment scope and assessment awards use a single persisted issuance', async () => {
+  const assessment = await Assessment.create({
+    code: 'CERT-QA-AUTO', title: 'Assigned assessment', course: course._id,
+    createdBy: users.TRAINER._id, durationMinutes: 20, totalMarks: 10, passingPercentage: 50,
+    certificateConfig: { enabled: true, certificateType: 'MERIT', statement: 'Awarded to [Student Name] for [Assessment Name].' },
+  });
+  const restrictedBatch = await Batch.create({
+    code: 'CERT-QA-OTHER', name: 'Other batch', trainer: users.ADMIN._id, course: course._id, startDate: new Date(),
+  });
+  const other = await Assessment.create({
+    code: 'CERT-QA-OTHER', title: 'Other assessment', course: course._id, batch: restrictedBatch._id,
+    createdBy: users.ADMIN._id, durationMinutes: 20, totalMarks: 10,
+  });
+  for (const item of [assessment, other]) {
+    await PublicAssessmentAttempt.create({
+      assessment: item._id, accessCode: item.code, name: 'Guest fixture', phone: '9000000000', email: 'guest@example.test',
+    });
+  }
+  const trainer = await request('/api/certificates/results', { token: tokens.TRAINER });
+  assert.deepEqual(trainer.json.results.map((result) => result.assessment.code), [assessment.code]);
+  const student = await request('/api/certificates/results', { token: tokens.STUDENT });
+  assert.deepEqual(student.json.results, []);
+  const staff = await request(`/api/certificates/results?assessmentId=${other._id}`, { token: tokens.HR });
+  assert.deepEqual(staff.json.results.map((result) => result.assessment.code), [other.code]);
+
+  const user = { id: users.STUDENT._id, name: users.STUDENT.name, email: users.STUDENT.email };
+  const submission = { _id: new mongoose.Types.ObjectId(), attemptedCount: 1, submittedAt: new Date('2026-05-01'), percentage: 90 };
+  assert.equal(await issueAssessmentCertificate(assessment, { ...submission, status: 'DISQUALIFIED', isPassed: true }, user), null);
+  assert.equal(await issueAssessmentCertificate(assessment, { ...submission, status: 'SUBMITTED', isPassed: false }, user), null);
+  const [first, repeated] = await Promise.all([
+    issueAssessmentCertificate(assessment, { ...submission, status: 'AUTO_SUBMITTED', isPassed: true }, user),
+    issueAssessmentCertificate(assessment, { ...submission, status: 'AUTO_SUBMITTED', isPassed: true }, user),
+  ]);
+  assert.equal(first, repeated);
+  assert.match(first, /^BLA-CERT-2026-\d+$/);
+  const award = await Certificate.findOne({ certificateId: first }).lean();
+  assert.equal(award.issuedContentSnapshot.templateConfig.mainWording, 'Awarded to QA STUDENT for Assigned assessment.');
+  await Certificate.updateOne({ certificateId: first }, { $set: { isRevoked: true } });
+  assert.equal(await issueAssessmentCertificate(assessment, { ...submission, status: 'AUTO_SUBMITTED', isPassed: true }, user), null);
+  assert.equal(await Certificate.countDocuments({ assessment: assessment._id }), 1);
 });

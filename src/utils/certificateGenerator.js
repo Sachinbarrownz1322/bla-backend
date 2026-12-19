@@ -1,4 +1,5 @@
 import { Counter } from '../models/Counter.js';
+import { Certificate } from '../models/Certificate.js';
 import { connectDB } from '../config/db.js';
 
 /**
@@ -10,18 +11,24 @@ export async function generateCertificateId(targetYear = new Date().getFullYear(
 
   const key = `cert_${targetYear}`;
 
-  const counter = await Counter.findOneAndUpdate(
-    { key },
-    { $inc: { seq: 1 } },
-    {
-      returnDocument: 'after',
-      upsert: true,
-      setDefaultsOnInsert: true,
-    }
-  );
+  for (;;) {
+    const counter = await Counter.findOneAndUpdate(
+      { key },
+      { $inc: { seq: 1 } },
+      { returnDocument: 'after', upsert: true },
+    );
+    const certificateId = `BLA-CERT-${targetYear}-${String(counter.seq).padStart(5, '0')}`;
+    // Older imports can contain IDs ahead of the counter.
+    if (!(await Certificate.exists({ certificateId }))) return certificateId;
+  }
+}
 
-  const sequentialNumber = String(counter.seq).padStart(5, '0');
-  return `BLA-CERT-${targetYear}-${sequentialNumber}`;
+export function certificateVerificationUrl(certificateId) {
+  const origin = process.env.PUBLIC_WEBSITE_URL?.trim()
+    || (process.env.ALLOWED_ORIGINS || 'http://localhost:3000').split(',')[0].trim();
+  const url = new URL('/Home/VerifyCertificate', origin);
+  url.searchParams.set('id', certificateId);
+  return url.toString();
 }
 
 export default generateCertificateId;

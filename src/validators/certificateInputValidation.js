@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import { CERTIFICATE_TYPES, isTrainingCertificateType, normalizeCertificateType, validateCertificateTemplate } from '../utils/certificateTemplates.js';
-import { validateTrainingDuration } from '../utils/trainingDuration.js';
 
 export const certificateEventDataSchema = z.object({
   eventName: z.string().trim().max(160).optional().default(''),
@@ -69,3 +68,8 @@ export function addCertificateIssueRefinements(value, context) {
 }
 
 export const certificateTypeSchema = z.enum(CERTIFICATE_TYPES);
+
+const themeColor = z.string().trim().regex(/^#[0-9a-f]{6}$/i, 'Choose a six-digit hexadecimal color.').optional();
+export const certificateThemeSchema = z.object({
+  primary: themeColor, secondary: themeColor, accent: themeColor, background: themeColor,
+});

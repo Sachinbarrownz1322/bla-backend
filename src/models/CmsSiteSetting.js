@@ -13,7 +13,7 @@ const CmsSiteSettingSchema = new mongoose.Schema(
     openingHours: { type: String, default: "Mon - Sat: 9:00 AM - 7:00 PM", trim: true },
     marqueeNotice: {
       type: String,
-      default: "Summer Training 2026 Registration Open • Boost your skills with our expert-led training. Learn fast, grow faster.",
+      default: "",
       trim: true,
     },
     socials: {

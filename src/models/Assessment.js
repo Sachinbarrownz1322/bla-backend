@@ -101,7 +101,6 @@ const AssessmentSchema = new mongoose.Schema(
     },
     shareTokenHash: {
       type: String,
-      default: null,
       select: false,
     },
     shareTokenActive: {

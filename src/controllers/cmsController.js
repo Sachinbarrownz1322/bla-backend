@@ -174,11 +174,9 @@ export async function getCmsOverview(req, res, next) {
 
 export async function getSiteSettings(req, res, next) {
   try {
-    let settings = await CmsSiteSetting.findOne({ key: 'global' }).lean();
-    if (!settings) {
-      settings = await CmsSiteSetting.create({ key: 'global' });
-    }
-    return res.status(200).json({ success: true, settings });
+    const savedSettings = await CmsSiteSetting.findOne({ key: 'global' }).lean();
+    const settings = savedSettings || new CmsSiteSetting({ key: 'global' }).toObject();
+    return res.status(200).json({ success: true, settings, configured: Boolean(savedSettings) });
   } catch (err) {
     return next(err);
   }

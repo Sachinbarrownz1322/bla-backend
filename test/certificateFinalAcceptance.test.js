@@ -10,7 +10,7 @@ import {
 } from '../src/utils/certificateTemplates.js';
 import { verifyCertificatePublic } from '../src/controllers/certificateController.js';
 
-const QA_DB_URI = 'mongodb://127.0.0.1:27017/bla_qa_cert_acceptance?replicaSet=rs0';
+const QA_DB_URI = process.env.CERTIFICATE_TEST_MONGO_URI || 'mongodb://127.0.0.1:27017/?replicaSet=rs0';
 
 function mockRes() {
   const res = { statusCode: 200, body: null };
@@ -20,7 +20,7 @@ function mockRes() {
 }
 
 test('Isolated QA DB: 9-category template resolution, public verification & security', async (t) => {
-  await mongoose.connect(QA_DB_URI);
+  await mongoose.connect(QA_DB_URI, { dbName: 'bla_qa_cert_acceptance' });
   t.after(async () => {
     await mongoose.connection.dropDatabase();
     await mongoose.disconnect();

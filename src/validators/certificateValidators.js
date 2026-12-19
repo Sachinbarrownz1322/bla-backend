@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { addCertificateIssueRefinements, certificateEventDataSchema, certificateTypeSchema } from './certificateInputValidation.js';
+import { addCertificateIssueRefinements, certificateEventDataSchema, certificateThemeSchema, certificateTypeSchema } from './certificateInputValidation.js';
 
 const objectIdSchema = z.string().trim().regex(/^[0-9a-fA-F]{24}$/, 'Invalid ObjectId');
 
@@ -33,8 +33,8 @@ export const issueCertificateSchema = z.object({
   duration: z.string().trim().max(100).optional().default(''),
   category: z.string().trim().max(80).optional(),
   eventData: certificateEventDataSchema,
-  themeConfig: z.record(z.any()).nullable().optional(),
-  templateConfig: z.record(z.any()).nullable().optional(),
+  themeConfig: certificateThemeSchema.nullable().optional(),
+  templateConfig: z.record(z.string(), z.unknown()).nullable().optional(),
   allowAdditional: z.boolean().optional().default(false),
 }).superRefine((v, context) => {
   if (v.trainingStartDate && v.trainingEndDate && new Date(`${v.trainingEndDate}T00:00:00.000Z`) < new Date(`${v.trainingStartDate}T00:00:00.000Z`)) {
@@ -53,14 +53,12 @@ export const updateCertificateSchema = z.object({
   studentEmail: z.string().trim().email().toLowerCase().optional().or(z.literal('')),
   studentCustomId: z.string().trim().max(60).optional(),
   courseTitle: z.string().trim().min(2).max(160).optional(),
-  certificateType: z
-    .enum(['TRAINING_COMPLETION', 'INTERNSHIP', 'WORKSHOP', 'INDUSTRIAL_VISIT', 'MERIT'])
-    .optional(),
-  gradeOrScore: z.string().trim().min(1).max(30).optional(),
+  certificateType: certificateTypeSchema.optional(),
+  gradeOrScore: z.string().trim().max(60).optional(),
   duration: z.string().trim().max(100).optional(),
-  trainingStartDate: z.string().nullable().optional(),
-  trainingEndDate: z.string().nullable().optional(),
-  issueDate: z.string().optional(),
+  trainingStartDate: z.string().date().nullable().optional(),
+  trainingEndDate: z.string().date().nullable().optional(),
+  issueDate: z.string().date().optional(),
   studentStream: z.string().trim().max(80).optional(),
   studentCollege: z.string().trim().max(160).optional(),
 });

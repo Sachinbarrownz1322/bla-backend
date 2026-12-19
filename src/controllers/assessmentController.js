@@ -2,13 +2,13 @@ import mongoose from 'mongoose';
 import crypto from 'crypto';
 import { Assessment } from '../models/Assessment.js';
 import { Question } from '../models/Question.js';
-import { Certificate } from '../models/Certificate.js';
 import { TestSubmission } from '../models/TestSubmission.js';
 import { PublicAssessmentAttempt } from '../models/PublicAssessmentAttempt.js';
 import { Batch } from '../models/Batch.js';
 import { Course } from '../models/Course.js';
 import { OTRProfile } from '../models/OTRProfile.js';
 import { logAudit } from '../utils/auditLogger.js';
+import { issueAssessmentCertificate } from '../utils/assessmentCertificate.js';
 
 function isTrainerAssignedToBatch(batch, userId) {
   if (!batch) return false;
@@ -100,6 +100,15 @@ async function finalizeAndGradeSubmission(submission, assessment, autoSubmitted 
 
   await submission.save(session ? { session } : undefined);
   return submission;
+}
+
+async function issueCompletedAssessmentCertificate(assessment, submission, student) {
+  try {
+    return await issueAssessmentCertificate(assessment, submission, student);
+  } catch (err) {
+    console.error('Assessment certificate could not be issued', { submissionId: submission?._id, error: err.message });
+    return null;
+  }
 }
 
 function getRemainingSeconds(submission, assessment) {
@@ -915,6 +924,7 @@ export async function startAssessment(req, res, next) {
       const remaining = getRemainingSeconds(submission, assessment);
       if (remaining <= 0) {
         await finalizeAndGradeSubmission(submission, assessment, true);
+        const certificateId = await issueCompletedAssessmentCertificate(assessment, submission, req.user);
         return res.status(409).json({
           success: false,
           message: 'Time expired. Assessment has been auto-submitted.',
@@ -924,6 +934,7 @@ export async function startAssessment(req, res, next) {
             percentage: submission.percentage,
             isPassed: submission.isPassed,
             submittedAt: submission.submittedAt,
+            certificateId,
           },
         });
       }
@@ -977,6 +988,7 @@ export async function startAssessment(req, res, next) {
       const remaining = getRemainingSeconds(submission, assessment);
       if (remaining <= 0) {
         await finalizeAndGradeSubmission(submission, assessment, true);
+        const certificateId = await issueCompletedAssessmentCertificate(assessment, submission, req.user);
         return res.status(409).json({
           success: false,
           message: 'Time expired. Assessment has been auto-submitted.',
@@ -986,6 +998,7 @@ export async function startAssessment(req, res, next) {
             percentage: submission.percentage,
             isPassed: submission.isPassed,
             submittedAt: submission.submittedAt,
+            certificateId,
           },
         });
       }
@@ -1069,6 +1082,7 @@ export async function saveAnswer(req, res, next) {
 
     if (getRemainingSeconds(submission, assessment) <= 0) {
       await finalizeAndGradeSubmission(submission, assessment, true);
+      await issueCompletedAssessmentCertificate(assessment, submission, req.user);
       return res.status(409).json({
         success: false,
         message: 'Time expired. Assessment auto-submitted.',
@@ -1245,60 +1259,7 @@ export async function submitAssessment(req, res, next) {
       );
     });
 
-    const configuredCertificateType = assessment.certificateConfig?.certificateType || 'ASSESSMENT_PARTICIPATION';
-    const requiresPassing = ['ACHIEVEMENT', 'MERIT'].includes(configuredCertificateType);
-    const shouldAutoIssueCertificate = !requiresPassing || (
-      Boolean(finalSubmission?.isPassed)
-      && Number(finalSubmission?.percentage || 0) >= Number(assessment.passingPercentage || 0)
-    );
-    if (assessment.certificateConfig?.enabled && shouldAutoIssueCertificate) {
-      const existingCert = await Certificate.findOne({
-        user: req.user.id,
-        assessment: assessment._id,
-        certificateType: configuredCertificateType,
-        isDeleted: { $ne: true },
-      }).lean();
-      if (!existingCert) {
-        const certId = `BLA-CERT-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-        const issuanceFingerprint = crypto.createHash('sha256').update([
-          'AUTO_ASSESSMENT',
-          String(req.user.id),
-          String(assessment._id),
-          configuredCertificateType,
-          String(finalSubmission?._id || ''),
-        ].join('|')).digest('hex');
-        try {
-          await Certificate.create({
-          certificateId: certId,
-          sourceType: 'REGISTERED_STUDENT_CERTIFICATE',
-          issuanceFingerprint,
-          studentName: req.user.name || 'Student',
-          studentEmail: req.user.email || '',
-          user: req.user.id,
-          course: assessment.course || null,
-          courseTitle: assessment.courseName || assessment.title,
-          batch: assessment.batch || null,
-          assessment: assessment._id,
-          submission: finalSubmission?._id || null,
-          certificateType: configuredCertificateType,
-          issueDate: new Date(),
-          gradeOrScore: ['ACHIEVEMENT', 'MERIT'].includes(configuredCertificateType) ? `${finalSubmission?.percentage ?? 0}%` : '',
-          eventData: { assessmentName: assessment.title || assessment.courseName || 'Assessment', eventDate: finalSubmission?.submittedAt ? new Date(finalSubmission.submittedAt).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10), score: ['ACHIEVEMENT', 'MERIT'].includes(configuredCertificateType) ? `${finalSubmission?.percentage ?? 0}%` : '', grade: ['ACHIEVEMENT', 'MERIT'].includes(configuredCertificateType) ? (finalSubmission?.grade || '') : '', achievement: ['ACHIEVEMENT', 'MERIT'].includes(configuredCertificateType) ? 'Assessment achievement' : '' },
-          verificationUrl: `${(process.env.ALLOWED_ORIGINS || 'http://localhost:3000').split(',')[0].trim()}/Home/VerifyCertificate?id=${encodeURIComponent(certId)}`,
-          issuedContentSnapshot: { certificateId: certId, studentName: req.user.name || 'Student', courseTitle: '', certificateType: configuredCertificateType, eventData: { assessmentName: assessment.title || assessment.courseName || 'Assessment', eventDate: finalSubmission?.submittedAt ? new Date(finalSubmission.submittedAt).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10), score: ['ACHIEVEMENT', 'MERIT'].includes(configuredCertificateType) ? `${finalSubmission?.percentage ?? 0}%` : '', grade: ['ACHIEVEMENT', 'MERIT'].includes(configuredCertificateType) ? (finalSubmission?.grade || '') : '', achievement: ['ACHIEVEMENT', 'MERIT'].includes(configuredCertificateType) ? 'Assessment achievement' : '' }, gradeOrScore: ['ACHIEVEMENT', 'MERIT'].includes(configuredCertificateType) ? `${finalSubmission?.percentage ?? 0}%` : '', verificationUrl: `${(process.env.ALLOWED_ORIGINS || 'http://localhost:3000').split(',')[0].trim()}/Home/VerifyCertificate?id=${encodeURIComponent(certId)}` },
-          templateConfig: {
-            template: assessment.certificateConfig.template,
-            title: assessment.certificateConfig.title,
-            statement: assessment.certificateConfig.statement,
-            issuingOrganization: assessment.certificateConfig.issuingOrganization,
-            authorizedSignatory: assessment.certificateConfig.authorizedSignatory,
-          },
-        });
-        } catch (err) {
-          if (err?.code !== 11000) throw err;
-        }
-      }
-    }
+    const certificateId = await issueCompletedAssessmentCertificate(assessment, finalSubmission, req.user);
 
     if (alreadySubmitted) {
       return res.status(200).json({
@@ -1314,6 +1275,7 @@ export async function submitAssessment(req, res, next) {
           percentage: finalSubmission.percentage,
           isPassed: finalSubmission.isPassed,
           submittedAt: finalSubmission.submittedAt,
+          certificateId,
         },
       });
     }
@@ -1347,6 +1309,7 @@ export async function submitAssessment(req, res, next) {
         percentage: finalSubmission.percentage,
         isPassed: finalSubmission.isPassed,
         submittedAt: finalSubmission.submittedAt,
+        certificateId,
       },
     });
   } catch (err) {
